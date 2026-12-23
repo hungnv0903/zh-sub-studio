@@ -23,6 +23,7 @@ import type { GlossaryEntry, PronounRule } from '../subtitles/subtitle.types';
 import {
   BatchTranslateDto,
   ExtractGlossaryDto,
+  ReplaceCuesDto,
   RewriteCueDto,
   StartTranslationDto,
   UpdateCuesDto,
@@ -182,6 +183,28 @@ export class ProjectsService {
           },
         },
         { new: true },
+      )
+      .exec();
+
+    if (!updated) {
+      throw new NotFoundException(`Project "${id}" not found.`);
+    }
+    return updated;
+  }
+
+  async replaceCues(id: string, dto: ReplaceCuesDto): Promise<ProjectDocument> {
+    const lintIssues = lintSubtitles(dto.cues);
+    const updated = await this.projectModel
+      .findByIdAndUpdate(
+        id,
+        {
+          $set: {
+            cues: dto.cues,
+            lintIssues,
+            totalChunks: Math.ceil(dto.cues.length / DEFAULT_CHUNK_SIZE),
+          },
+        },
+        { new: true, runValidators: true },
       )
       .exec();
 

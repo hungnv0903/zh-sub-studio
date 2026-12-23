@@ -98,6 +98,42 @@ export class UpdateCuesDto {
   cues!: CueUpdateItemDto[];
 }
 
+export class FullCueItemDto {
+  @IsInt()
+  @Min(1)
+  id!: number;
+
+  @IsString()
+  @IsNotEmpty()
+  startTime!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  endTime!: string;
+
+  @IsNumber()
+  @Min(0)
+  startMs!: number;
+
+  @IsNumber()
+  @Min(0)
+  endMs!: number;
+
+  @IsString()
+  zh!: string;
+
+  @IsOptional()
+  @IsString()
+  vi?: string;
+}
+
+export class ReplaceCuesDto {
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => FullCueItemDto)
+  cues!: FullCueItemDto[];
+}
+
 export class StartTranslationDto {
   @IsOptional()
   @IsIn(PRESET_IDS)

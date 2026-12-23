@@ -9,8 +9,8 @@
 | Giai đoạn 0 | Khởi tạo Monorepo, Rules/Workflow, Agent Skills, Docker, NestJS (`apps/api`) & Next.js + shadcn/ui (`apps/web`) | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 1 | Lõi Backend: `srtParser`, `subtitleLinter`, `chunkPlanner`, `geminiTranslator`, `glossaryExtractor` + Vitest | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 2 | API (`.ass`, Rewrite, Mongoose, BullMQ Worker, SSE) & Web Editor MVP (shadcn/ui) | 🟢 Hoàn thành | `2026-12-24` |
-| Giai đoạn 3 | Studio Video kiểu CapCut (Giai đoạn A): Timeline sóng âm, Blur Box, `ffmpeg.wasm`, OCR/ASR, Edge-TTS | ⚪ Chưa bắt đầu | — |
-| Giai đoạn 4 | CapCut nâng cao (Giai đoạn B): Undo/Redo, hiệu ứng Karaoke/TTS, WebCodecs, Auth/BYOK/Fallback & Production | ⚪ Chưa bắt đầu | — |
+| Giai đoạn 3 | Studio Video kiểu CapCut (Giai đoạn A): Video cục bộ, Timeline sóng âm, Blur Box, Style Parity, 8 Preset, `ffmpeg.wasm` | 🟢 Hoàn thành | `2026-12-24` |
+| Giai đoạn 4 | CapCut nâng cao (Giai đoạn B): Karaoke/TTS, OCR/ASR, WebCodecs, Auth/Fallback & Production | ⚪ Chưa bắt đầu | — |
 
 ---
 
@@ -103,5 +103,27 @@
 - `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
 - `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
 
-#### Bước tiếp theo đề xuất
-- **Giai đoạn 3 — Studio Video kiểu CapCut (Giai đoạn A):** Phát video cục bộ qua `URL.createObjectURL`, timeline sóng âm (`wavesurfer.js` + Regions), kéo thả vị trí phụ đề & Blur Box che sub gốc dùng chung schema style (Preview–Export parity), Preset 1-Click TikTok/Douyin, burn-in `.mp4` qua `ffmpeg.wasm`.
+#### Giai đoạn 3 — Hoàn thành (Studio Video kiểu CapCut — Giai đoạn A)
+- [x] Cài đặt `@ffmpeg/ffmpeg` và `@ffmpeg/util` trong `apps/web` (0 vulnerabilities).
+- [x] **Shared Style Schema & Preview–Export Parity (`apps/web/src/lib/`):**
+  - `subtitle-style.ts`: chuẩn hóa schema `SubtitleStyle` & `BlurBoxConfig`, 8 preset 1-Click TikTok/Douyin/Review/Cổ Trang, hàm `drawSubtitleOnCanvas` (WYSIWYG Canvas 2D), `generateStyledAss` (đồng bộ màu BGR/opacity/`BorderStyle`/`\pos(x,y)` từ cùng schema), và `buildFfmpegBurnInArgs` (lọc `crop` + `boxblur` + `overlay` + `subtitles`).
+  - `subtitle-time.ts`: tiện ích `msToSrtTime`, `findActiveCue`, `updateCueTiming`, `splitCueAtTime`, `mergeCueWithNext`.
+  - `editor-store.ts`: Zustand + `zundo` (`temporal` limit 50) quản lý Undo/Redo cho style phụ đề & Blur Box.
+- [x] **CapCut-style Studio Components (`apps/web/src/components/studio/`):**
+  - `waveform-timeline.tsx`: `wavesurfer.js` v8 (`RegionsPlugin` + `TimelinePlugin`) đồng bộ 2 chiều với thẻ `<video>`, kéo thả/resize region đổi timestamp trực tiếp, zoom slider, nút `Tách dòng` & `Gộp dòng kế`.
+  - `style-panel.tsx`: 8 Preset 1-Click, chỉnh cỡ chữ/màu/viền/bóng/hộp nền/độ mờ/vị trí Y, nút Undo/Redo/Reset, bật/tắt & chỉnh độ mờ Blur Box.
+  - `video-burn-in-dialog.tsx`: burn-in `.mp4` 100% client-side qua `ffmpeg.wasm` (`@ffmpeg/core@0.12.6` single-thread UMD), tùy chọn nạp font tiếng Việt `.ttf` vào virtual FS (`/fonts/custom.ttf`), thanh tiến độ encoding và tải `.mp4` trực tiếp.
+  - `video-studio.tsx`: phát video cục bộ qua `URL.createObjectURL` (tự động `revokeObjectURL` khi đổi/unmount, không upload video lên server), kéo thả vị trí phụ đề (snap giữa `X=0.5`), kéo & resize Blur Box trực tiếp trên video, xuất `.ass` theo style.
+  - Tích hợp tab **`Studio Video (CapCut)`** vào `subtitle-studio.tsx`.
+- [x] **Đồng bộ Backend cho Tách/Gộp dòng (`apps/api`):** Bổ sung `PUT /projects/:id/cues` (`ReplaceCuesDto`, `ProjectsService.replaceCues`) để lưu toàn bộ mảng cues khi số lượng dòng thay đổi do Split/Merge, và nối vào `apiClient.replaceCues`.
+
+#### Kết quả kiểm chứng Giai đoạn 3
+- `npm --prefix apps/api test` → **PASS** (7/7 test files, **34/34 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run typecheck` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
+- `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
+
+#### Lưu ý & Bước tiếp theo đề xuất
+- **Giai đoạn 3B / Giai đoạn 4:** Tích hợp OCR (Hardsub) / ASR (Whisper/FunASR) / AI Dubbing (Edge-TTS), hiệu ứng Pop-in/Fade/Karaoke khớp word-level timestamps, xuất nhanh bằng Canvas + WebCodecs (`mp4-muxer`), Auth/Quota, fallback OpenRouter/Groq và đóng gói Docker production.
+- **Lưu ý thực tế với `ffmpeg.wasm`:** Tải core từ CDN `cdn.jsdelivr.net` khi người dùng bấm "Bắt đầu Burn-in MP4"; khuyến nghị chọn kèm file font `.ttf` tiếng Việt (như Noto Sans / Roboto) để libass render đủ dấu.

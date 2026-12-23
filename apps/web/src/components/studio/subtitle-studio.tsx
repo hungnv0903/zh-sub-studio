@@ -58,6 +58,7 @@ import { RewriteDialog } from './rewrite-dialog';
 import { SeriesDialog } from './series-dialog';
 import { SubtitleRow } from './subtitle-row';
 import { UploadDialog } from './upload-dialog';
+import { VideoStudio } from './video-studio';
 
 type QaFilter = 'all' | 'issues' | 'errors' | 'untranslated';
 
@@ -97,6 +98,7 @@ export function SubtitleStudio() {
   const deferredSearch = useDeferredValue(searchQuery);
   const [qaFilter, setQaFilter] = useState<QaFilter>('all');
   const dirtyCueIdsRef = useRef<Set<number>>(new Set());
+  const fullReplaceDirtyRef = useRef(false);
   const [dirtyCount, setDirtyCount] = useState(0);
   const [savingCues, setSavingCues] = useState(false);
 
@@ -150,6 +152,7 @@ export function SubtitleStudio() {
       const detail = await apiClient.getProject(id);
       setActiveProject(detail);
       dirtyCueIdsRef.current.clear();
+      fullReplaceDirtyRef.current = false;
       setDirtyCount(0);
       setLiveProgress(
         detail.totalChunks > 0
@@ -299,19 +302,55 @@ export function SubtitleStudio() {
     setDirtyCount(dirtyCueIdsRef.current.size);
   }, []);
 
+  const handleReplaceCues = useCallback(
+    (nextCues: SubtitleCue[], changedCueIds?: number[]) => {
+      setActiveProject((prev) => {
+        if (prev && prev.cues.length !== nextCues.length) {
+          fullReplaceDirtyRef.current = true;
+        }
+        return prev ? { ...prev, cues: nextCues } : prev;
+      });
+      const ids = changedCueIds ?? nextCues.map((c) => c.id);
+      for (const id of ids) {
+        dirtyCueIdsRef.current.add(id);
+      }
+      setDirtyCount(dirtyCueIdsRef.current.size);
+    },
+    [],
+  );
+
   const handleSaveCues = async () => {
     if (!activeProject || dirtyCueIdsRef.current.size === 0) return;
     setSavingCues(true);
     setApiError(null);
     try {
-      const updates = activeProject.cues
-        .filter((cue) => dirtyCueIdsRef.current.has(cue.id))
-        .map((cue) => ({ id: cue.id, vi: cue.vi ?? '' }));
-      const updated = await apiClient.saveCues(activeProject._id, updates);
+      let updated: ProjectDetail;
+      let savedCount: number;
+      if (fullReplaceDirtyRef.current) {
+        updated = await apiClient.replaceCues(
+          activeProject._id,
+          activeProject.cues,
+        );
+        savedCount = activeProject.cues.length;
+      } else {
+        const updates = activeProject.cues
+          .filter((cue) => dirtyCueIdsRef.current.has(cue.id))
+          .map((cue) => ({
+            id: cue.id,
+            vi: cue.vi ?? '',
+            startTime: cue.startTime,
+            endTime: cue.endTime,
+            startMs: cue.startMs,
+            endMs: cue.endMs,
+          }));
+        updated = await apiClient.saveCues(activeProject._id, updates);
+        savedCount = updates.length;
+      }
       setActiveProject(updated);
       dirtyCueIdsRef.current.clear();
+      fullReplaceDirtyRef.current = false;
       setDirtyCount(0);
-      setNotice(`Đã lưu ${updates.length} dòng chỉnh sửa.`);
+      setNotice(`Đã lưu ${savedCount} dòng chỉnh sửa.`);
     } catch (err: unknown) {
       setApiError(err instanceof Error ? err.message : 'Lưu phụ đề thất bại.');
     } finally {
@@ -776,6 +815,9 @@ export function SubtitleStudio() {
                   <TabsTrigger value="editor">
                     Biên tập song song ({activeProject.cues.length})
                   </TabsTrigger>
+                  <TabsTrigger value="studio">
+                    Studio Video (CapCut)
+                  </TabsTrigger>
                   <TabsTrigger value="glossary">
                     Từ điển & Xưng hô ({activeProject.glossary.length})
                   </TabsTrigger>
@@ -841,6 +883,14 @@ export function SubtitleStudio() {
                       </div>
                     )}
                   </div>
+                </TabsContent>
+
+                <TabsContent value="studio" className="mt-3">
+                  <VideoStudio
+                    projectTitle={activeProject.title}
+                    cues={activeProject.cues}
+                    onReplaceCues={handleReplaceCues}
+                  />
                 </TabsContent>
 
                 <TabsContent value="glossary" className="mt-3">

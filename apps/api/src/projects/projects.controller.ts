@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Query,
   Res,
   Sse,
@@ -22,6 +23,7 @@ import { Observable } from 'rxjs';
 import {
   BatchTranslateDto,
   ExtractGlossaryDto,
+  ReplaceCuesDto,
   RewriteCueDto,
   StartTranslationDto,
   UpdateCuesDto,
@@ -79,6 +81,11 @@ export class ProjectsController {
   @Patch(':id/cues')
   updateCues(@Param('id') id: string, @Body() dto: UpdateCuesDto) {
     return this.projectsService.updateCues(id, dto);
+  }
+
+  @Put(':id/cues')
+  replaceCues(@Param('id') id: string, @Body() dto: ReplaceCuesDto) {
+    return this.projectsService.replaceCues(id, dto);
   }
 
   @Delete(':id')

@@ -128,12 +128,41 @@ export const apiClient = {
 
   saveCues(
     id: string,
-    cues: Array<{ id: number; vi: string }>,
+    cues: Array<{
+      id: number;
+      vi: string;
+      startTime?: string;
+      endTime?: string;
+      startMs?: number;
+      endMs?: number;
+    }>,
   ): Promise<ProjectDetail> {
     return requestJson<ProjectDetail>(
       `/projects/${encodeURIComponent(id)}/cues`,
       {
         method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cues }),
+      },
+    );
+  },
+
+  replaceCues(
+    id: string,
+    cues: Array<{
+      id: number;
+      startTime: string;
+      endTime: string;
+      startMs: number;
+      endMs: number;
+      zh: string;
+      vi?: string;
+    }>,
+  ): Promise<ProjectDetail> {
+    return requestJson<ProjectDetail>(
+      `/projects/${encodeURIComponent(id)}/cues`,
+      {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cues }),
       },
