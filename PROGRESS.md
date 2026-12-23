@@ -7,7 +7,7 @@
 | Giai đoạn | Nội dung chính | Trạng thái | Ngày hoàn thành |
 | :--- | :--- | :--- | :--- |
 | Giai đoạn 0 | Khởi tạo Monorepo, Rules/Workflow, Agent Skills, Docker, NestJS (`apps/api`) & Next.js + shadcn/ui (`apps/web`) | 🟢 Hoàn thành | `2026-12-24` |
-| Giai đoạn 1 | Lõi Backend: `srtParser`, `subtitleLinter`, `geminiTranslator`, `glossaryExtractor` + Vitest | ⚪ Chưa bắt đầu | — |
+| Giai đoạn 1 | Lõi Backend: `srtParser`, `subtitleLinter`, `chunkPlanner`, `geminiTranslator`, `glossaryExtractor` + Vitest | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 2 | API, BullMQ Worker, SSE, MongoDB schemas & Web Editor cơ bản (MVP) | ⚪ Chưa bắt đầu | — |
 | Giai đoạn 3 | Studio Video kiểu CapCut (Giai đoạn A): Timeline sóng âm, Blur Box, `ffmpeg.wasm`, OCR/ASR, Edge-TTS | ⚪ Chưa bắt đầu | — |
 | Giai đoạn 4 | CapCut nâng cao (Giai đoạn B): Undo/Redo, hiệu ứng Karaoke/TTS, WebCodecs, Auth/BYOK/Fallback & Production | ⚪ Chưa bắt đầu | — |
@@ -58,9 +58,27 @@
 - Skill `gemini-api-dev` có mức cảnh báo **Medium** từ Snyk (1 issue, Gen: Safe, Socket: 0 alerts).
 - Chưa tạo commit git đầu tiên (chờ bạn xác nhận hoặc commit sau khi xem lại).
 
+#### Giai đoạn 1 — Hoàn thành (Slice 1A & 1B, theo TDD)
+- [x] Nâng cấp `@google/genai` từ `1.52.0` lên `^3.12.0` theo skill `gemini-api-dev` và đổi `GEMINI_MODEL` mặc định trong `apps/api/.env.example` sang `gemini-helium` (không dùng model deprecated `gemini-2.5-*`/`2.0-*`/`1.5-*`).
+- [x] Đối chiếu tài liệu Structured Output chính thức (`aistudio.google.com/docs/structured-output.md`) cho API `interactions.create` + `response_format` JSON Schema + `store: false`.
+- [x] **Slice 1A (`apps/api/src/subtitles/`):**
+  - `subtitle.types.ts` — định nghĩa đầy đủ type strict (không `any`).
+  - `srt-parser.ts` + `srt-parser.test.ts` (11 tests): detect & decode `UTF-8 BOM`, `UTF-16`, `GBK`/`GB2312`/`GB18030`, `Big5`; lọc thẻ rác HTML & ASS (`{\an8}`, `{\pos(...)}`, `<font>`, `<i>`, `\N`); parse CRLF/LF/multiline; build `.srt` giữ nguyên 100% timestamp.
+  - `subtitle-linter.ts` + `subtitle-linter.test.ts` (8 tests): kiểm tra dòng > 42 ký tự, CPS > 20, chồng lấn timestamp và sót chữ Hán.
+- [x] **Slice 1B (`apps/api/src/subtitles/`):**
+  - `translation-presets.ts` — 4 preset thể loại (`xianxia_costume`, `modern_romance`, `douyin_entertainment`, `documentary_tech`).
+  - `chunk-planner.ts` + `chunk-planner.test.ts` (4 tests): cách ly timestamp (chỉ gửi `[{id, zh}]`), chia cụm mặc định 40 dòng + 5 dòng ngữ cảnh liền trước (read-only), ghép bản dịch và phát hiện ID thiếu/trùng/rỗng.
+  - `retry.ts` — exponential backoff cho lỗi HTTP `429` / `503`.
+  - `gemini-translator.service.ts` + `gemini-translator.service.test.ts` (4 tests): NestJS `@Injectable()`, dùng `@google/genai` v3 `interactions.create`, JSON Schema output, inject Glossary & Ma trận xưng hô, retry riêng các ID bị sót, hỗ trợ BYOK (`apiKey`), không log API key.
+  - `glossary-extractor.service.ts` + `glossary-extractor.service.test.ts` (2 tests): trích xuất tối đa 30 tên riêng/địa danh/danh xưng/thuật ngữ kèm gợi ý Hán Việt, khử trùng lặp, cách ly timestamp, hỗ trợ BYOK.
+  - `subtitles.module.ts` — đăng ký vào `AppModule`.
+- [x] Sửa lỗi cấu hình build NestJS (`apps/api/tsconfig.build.json`): đặt `"incremental": false` để tránh `nest build` bỏ qua emit file không đổi khi `deleteOutDir: true`.
+
+#### Kết quả kiểm chứng Giai đoạn 1
+- `npm --prefix apps/api test` → **PASS** (5/5 test files, **29/29 tests**)
+- `npm --prefix apps/api run typecheck` → **PASS** (0 lỗi)
+- `npm --prefix apps/api run build` (`nest build`) → **PASS** (0 lỗi)
+- Smoke-test DI boot `GET http://127.0.0.1:4098/health` → **200 OK** (`SubtitlesModule dependencies initialized`)
+
 #### Bước tiếp theo đề xuất
-- **Giai đoạn 1 — Slice 1A/1B (tương thích NestJS):**
-  1. `srtParser.ts` (auto-detect GBK/GB2312/Big5/UTF-8 BOM, parse/build `.srt`, lọc thẻ HTML/ASS)
-  2. `subtitleLinter.ts` (dòng > 42 ký tự, CPS > 20, chồng timestamp, sót chữ Hán)
-  3. `geminiTranslator.ts` (`@google/genai`, Structured Output JSON, chunk 40 + 5 ngữ cảnh, 4 preset, Glossary, retry 429/503, BYOK) — viết dạng pure service / NestJS `@Injectable()`
-  4. Bộ unit test `vitest` đầy đủ.
+- **Giai đoạn 2 — Slice 2 (Backend Pipeline):** MongoDB/Mongoose schemas (`Project`, `Series`, `TranslationJob`), BullMQ Queue + Worker dịch nền, endpoints upload `.srt`/`.ass`, quét & cập nhật Glossary, stream tiến độ SSE (`@Sse()`), Inline AI Rewrite (3 phương án), export `.srt`/`.ass`.

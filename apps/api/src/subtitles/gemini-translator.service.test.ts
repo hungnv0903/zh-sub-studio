@@ -1,0 +1,204 @@
+import { ConfigService } from '@nestjs/config';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  GeminiTranslatorService,
+  type GenAiInteractionRequest,
+  type GenAiInteractionsClient,
+} from './gemini-translator.service';
+import type { SubtitleCue } from './subtitle.types';
+
+function makeConfig(values: Record<string, string | undefined>): ConfigService {
+  return {
+    get: vi.fn((key: string, defaultValue?: unknown) => values[key] ?? defaultValue),
+  } as unknown as ConfigService;
+}
+
+function makeCues(count: number): SubtitleCue[] {
+  return Array.from({ length: count }, (_, idx) => {
+    const id = idx + 1;
+    const sec = String(idx % 60).padStart(2, '0');
+    return {
+      id,
+      startTime: `00:00:${sec},000`,
+      endTime: `00:00:${sec},800`,
+      startMs: idx * 1000,
+      endMs: idx * 1000 + 800,
+      zh: `第${id}句：青云宗师尊来了`,
+    };
+  });
+}
+
+describe('GeminiTranslatorService', () => {
+  it('sends only [{id, zh}] without timestamps, injects preset/glossary/pronouns, and uses sliding context', async () => {
+    const capturedRequests: GenAiInteractionRequest[] = [];
+    const createdKeys: string[] = [];
+
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req: GenAiInteractionRequest) => {
+          capturedRequests.push(req);
+          const parsed = JSON.parse(extractLinesJson(req.input)) as Array<{
+            id: number;
+            zh: string;
+          }>;
+          return {
+            output_text: JSON.stringify(
+              parsed.map((item) => ({ id: item.id, vi: `VI_${item.id}` })),
+            ),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key', GEMINI_MODEL: 'gemini-helium' }),
+      (apiKey) => {
+        createdKeys.push(apiKey);
+        return mockClient;
+      },
+    );
+
+    const cues = makeCues(45);
+    const result = await service.translateSubtitles(cues, {
+      preset: 'xianxia_costume',
+      glossary: [{ source: '青云宗', target: 'Thanh Vân Tông', category: 'location' }],
+      pronounRules: [
+        {
+          speaker: 'Lâm Phàm',
+          listener: 'Sư tôn',
+          selfPronoun: 'đồ nhi',
+          addressPronoun: 'sư tôn',
+        },
+      ],
+      chunkSize: 40,
+      contextSize: 5,
+      rateLimitMs: 0,
+      retryBaseDelayMs: 0,
+      apiKey: 'byok-user-key',
+    });
+
+    expect(createdKeys).toEqual(['byok-user-key']);
+    expect(capturedRequests).toHaveLength(2);
+    expect(result.chunkCount).toBe(2);
+    expect(result.missingIds).toEqual([]);
+    expect(result.model).toBe('gemini-helium');
+
+    // Timestamp isolation check
+    for (const req of capturedRequests) {
+      expect(req.input).not.toContain('-->');
+      expect(req.input).not.toContain('00:00:00,000');
+      expect(req.store).toBe(false);
+      expect(req.response_format.type).toBe('text');
+      expect(req.response_format.mime_type).toBe('application/json');
+      expect(req.system_instruction).toContain('Thanh Vân Tông');
+      expect(req.system_instruction).toContain('đồ nhi');
+      expect(req.system_instruction).toContain('Hán Việt');
+    }
+
+    // Second chunk carries 5 preceding translated lines (ids 36..40) as read-only context
+    expect(capturedRequests[1]?.input).toContain('"id":36');
+    expect(capturedRequests[1]?.input).toContain('VI_40');
+
+    // Original timestamps preserved verbatim
+    expect(result.cues[0]).toMatchObject({
+      id: 1,
+      startTime: '00:00:00,000',
+      endTime: '00:00:00,800',
+      vi: 'VI_1',
+    });
+    expect(result.cues[44]?.vi).toBe('VI_45');
+  });
+
+  it('retries only missing IDs when the model omits lines', async () => {
+    let callCount = 0;
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req: GenAiInteractionRequest) => {
+          callCount++;
+          const lines = JSON.parse(extractLinesJson(req.input)) as Array<{
+            id: number;
+            zh: string;
+          }>;
+          if (callCount === 1) {
+            return {
+              output_text: JSON.stringify(
+                lines.filter((l) => l.id !== 2).map((l) => ({ id: l.id, vi: `OK_${l.id}` })),
+              ),
+            };
+          }
+          expect(lines.map((l) => l.id)).toEqual([2]);
+          return {
+            output_text: JSON.stringify([{ id: 2, vi: 'RECOVERED_2' }]),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    const result = await service.translateSubtitles(makeCues(3), {
+      preset: 'modern_romance',
+      rateLimitMs: 0,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(callCount).toBe(2);
+    expect(result.missingIds).toEqual([]);
+    expect(result.cues.map((c) => c.vi)).toEqual(['OK_1', 'RECOVERED_2', 'OK_3']);
+  });
+
+  it('retries HTTP 429 and 503 with backoff before succeeding', async () => {
+    let attempts = 0;
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async () => {
+          attempts++;
+          if (attempts === 1) {
+            throw Object.assign(new Error('Too Many Requests'), { status: 429 });
+          }
+          if (attempts === 2) {
+            throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+          }
+          return {
+            output_text: JSON.stringify([{ id: 1, vi: 'Thành công' }]),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    const result = await service.translateSubtitles(makeCues(1), {
+      preset: 'douyin_entertainment',
+      maxRetries: 3,
+      retryBaseDelayMs: 0,
+      rateLimitMs: 0,
+    });
+
+    expect(attempts).toBe(3);
+    expect(result.cues[0]?.vi).toBe('Thành công');
+  });
+
+  it('throws a clear error when neither BYOK nor GEMINI_API_KEY is configured', async () => {
+    const service = new GeminiTranslatorService(makeConfig({}));
+
+    await expect(
+      service.translateSubtitles(makeCues(1), { preset: 'documentary_tech' }),
+    ).rejects.toThrow(/api key/i);
+  });
+});
+
+function extractLinesJson(input: string): string {
+  const marker = 'LINES_TO_TRANSLATE:';
+  const idx = input.indexOf(marker);
+  if (idx === -1) {
+    throw new Error(`Missing marker in prompt:\n${input}`);
+  }
+  return input.slice(idx + marker.length).trim();
+}

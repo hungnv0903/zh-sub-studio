@@ -1,0 +1,347 @@
+import { GoogleGenAI } from '@google/genai';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  buildTranslationChunks,
+  DEFAULT_CHUNK_SIZE,
+  DEFAULT_CONTEXT_SIZE,
+  getContextSlice,
+  mergeChunkTranslations,
+} from './chunk-planner';
+import { withExponentialBackoff } from './retry';
+import type {
+  GlossaryEntry,
+  PronounRule,
+  SubtitleCue,
+  TranslatedOutputItem,
+  TranslationContextItem,
+  TranslationOptions,
+  TranslationPresetId,
+  TranslationPromptItem,
+  TranslationResult,
+} from './subtitle.types';
+import { TRANSLATION_PRESETS } from './translation-presets';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+export const GENAI_CLIENT_FACTORY = Symbol('GENAI_CLIENT_FACTORY');
+
+export interface GenAiJsonResponseFormat {
+  type: 'text';
+  mime_type: 'application/json';
+  schema: Record<string, unknown>;
+}
+
+export interface GenAiInteractionRequest {
+  model: string;
+  system_instruction: string;
+  input: string;
+  store: false;
+  response_format: GenAiJsonResponseFormat;
+}
+
+export interface GenAiInteractionResponse {
+  output_text?: string | null;
+}
+
+export interface GenAiInteractionsClient {
+  interactions: {
+    create(request: GenAiInteractionRequest): Promise<GenAiInteractionResponse>;
+  };
+}
+
+export type GenAiClientFactory = (apiKey: string) => GenAiInteractionsClient;
+
+const TRANSLATION_OUTPUT_SCHEMA: Record<string, unknown> = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'integer',
+        description: 'Exact cue id copied verbatim from input.',
+      },
+      vi: {
+        type: 'string',
+        description: 'Natural Vietnamese subtitle translation with no Hanzi remaining.',
+      },
+    },
+    required: ['id', 'vi'],
+  },
+};
+
+export function createDefaultGenAiClient(apiKey: string): GenAiInteractionsClient {
+  const sdkClient = new GoogleGenAI({ apiKey });
+  return {
+    interactions: {
+      create: async (request: GenAiInteractionRequest) => {
+        const interaction = await sdkClient.interactions.create({
+          model: request.model,
+          system_instruction: request.system_instruction,
+          input: request.input,
+          store: request.store,
+          response_format: request.response_format,
+        });
+        return { output_text: interaction.output_text };
+      },
+    },
+  };
+}
+
+function formatGlossarySection(glossary: GlossaryEntry[] | undefined): string {
+  if (!glossary || glossary.length === 0) {
+    return '';
+  }
+
+  const lines = glossary.map((entry) => {
+    const category = entry.category ? ` [${entry.category}]` : '';
+    const note = entry.note ? ` — ${entry.note}` : '';
+    return `- ${entry.source} => ${entry.target}${category}${note}`;
+  });
+
+  return `\nTỪ ĐIỂN BẮT BUỘC (Series Glossary):\n${lines.join('\n')}\n`;
+}
+
+function formatPronounSection(rules: PronounRule[] | undefined): string {
+  if (!rules || rules.length === 0) {
+    return '';
+  }
+
+  const lines = rules.map(
+    (rule) =>
+      `- ${rule.speaker} nói với ${rule.listener}: tự xưng "${rule.selfPronoun}", gọi đối phương "${rule.addressPronoun}"`,
+  );
+
+  return `\nMA TRẬN XƯNG HÔ:\n${lines.join('\n')}\n`;
+}
+
+function buildSystemInstruction(
+  presetId: TranslationPresetId,
+  glossary: GlossaryEntry[] | undefined,
+  pronounRules: PronounRule[] | undefined,
+): string {
+  const preset = TRANSLATION_PRESETS[presetId];
+
+  return [
+    'Bạn là biên dịch viên phụ đề Trung -> Việt chuyên nghiệp dành cho Content Creator.',
+    `Thể loại: ${preset.label}.`,
+    preset.systemGuidance,
+    'Quy tắc bắt buộc:',
+    '1. Chỉ dịch các dòng trong LINES_TO_TRANSLATE. Không dịch lại phần READ_ONLY_CONTEXT.',
+    '2. Giữ nguyên chính xác từng trường "id", không bỏ sót dòng, không gộp hay tách id.',
+    '3. Nối mạch ý tự nhiên khi một câu tiếng Trung trải dài qua nhiều dòng liên tiếp.',
+    '4. Không để sót chữ Hán trong trường "vi". Giữ tối đa 42 ký tự mỗi dòng khi có thể.',
+    '5. Trả về đúng JSON array dạng [{"id": number, "vi": string}].',
+    formatGlossarySection(glossary),
+    formatPronounSection(pronounRules),
+  ]
+    .filter((part) => part.length > 0)
+    .join('\n');
+}
+
+function buildChunkPrompt(
+  items: TranslationPromptItem[],
+  context: TranslationContextItem[],
+): string {
+  const sections: string[] = [];
+
+  if (context.length > 0) {
+    sections.push(`READ_ONLY_CONTEXT:\n${JSON.stringify(context)}`);
+  }
+
+  sections.push(`LINES_TO_TRANSLATE:\n${JSON.stringify(items)}`);
+
+  return sections.join('\n\n');
+}
+
+function parseTranslatedArray(rawText: string | null | undefined): TranslatedOutputItem[] {
+  if (!rawText || rawText.trim().length === 0) {
+    throw new Error('Gemini returned an empty translation response.');
+  }
+
+  const parsed: unknown = JSON.parse(rawText);
+  if (!Array.isArray(parsed)) {
+    throw new Error('Gemini translation response is not a JSON array.');
+  }
+
+  const items: TranslatedOutputItem[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== 'object' || entry === null) {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    if (typeof record.id === 'number' && typeof record.vi === 'string') {
+      items.push({ id: record.id, vi: record.vi });
+    }
+  }
+
+  return items;
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+@Injectable()
+export class GeminiTranslatorService {
+  private readonly clientFactory: GenAiClientFactory;
+
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() @Inject(GENAI_CLIENT_FACTORY) clientFactory?: GenAiClientFactory,
+  ) {
+    this.clientFactory = clientFactory ?? createDefaultGenAiClient;
+  }
+
+  private resolveApiKey(byokApiKey?: string): string {
+    const trimmedByok = byokApiKey?.trim();
+    if (trimmedByok) {
+      return trimmedByok;
+    }
+
+    const envKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
+    if (envKey) {
+      return envKey;
+    }
+
+    throw new Error(
+      'Missing Gemini API key. Provide a BYOK apiKey or set GEMINI_API_KEY.',
+    );
+  }
+
+  private resolveModel(overrideModel?: string): string {
+    const trimmed = overrideModel?.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+
+    return (
+      this.configService.get<string>('GEMINI_MODEL')?.trim() ||
+      DEFAULT_GEMINI_MODEL
+    );
+  }
+
+  async translateSubtitles(
+    cues: SubtitleCue[],
+    options: TranslationOptions,
+  ): Promise<TranslationResult> {
+    const model = this.resolveModel(options.model);
+
+    if (cues.length === 0) {
+      return {
+        cues: [],
+        missingIds: [],
+        chunkCount: 0,
+        model,
+      };
+    }
+
+    const apiKey = this.resolveApiKey(options.apiKey);
+    const client = this.clientFactory(apiKey);
+
+    const chunkSize =
+      options.chunkSize ??
+      Number(
+        this.configService.get<string>(
+          'TRANSLATION_CHUNK_SIZE',
+          String(DEFAULT_CHUNK_SIZE),
+        ),
+      );
+    const contextSize =
+      options.contextSize ??
+      Number(
+        this.configService.get<string>(
+          'TRANSLATION_CONTEXT_SIZE',
+          String(DEFAULT_CONTEXT_SIZE),
+        ),
+      );
+    const rateLimitMs =
+      options.rateLimitMs ??
+      Number(this.configService.get<string>('TRANSLATION_RATE_LIMIT_MS', '4000'));
+    const maxRetries = options.maxRetries ?? 3;
+    const maxMissingRetries = options.maxMissingRetries ?? 2;
+    const retryBaseDelayMs = options.retryBaseDelayMs ?? 15_000;
+
+    const systemInstruction = buildSystemInstruction(
+      options.preset,
+      options.glossary,
+      options.pronounRules,
+    );
+
+    const chunks = buildTranslationChunks(cues, chunkSize);
+    const translatedMap = new Map<number, string>();
+    const allMissingIds: number[] = [];
+
+    for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+      const chunk = chunks[chunkIdx];
+      if (!chunk) {
+        continue;
+      }
+
+      if (chunkIdx > 0 && rateLimitMs > 0) {
+        await sleep(rateLimitMs);
+      }
+
+      const startIndex = chunkIdx * chunkSize;
+      const context = getContextSlice(cues, startIndex, contextSize, translatedMap);
+
+      let pendingItems = chunk.items;
+      for (let missingAttempt = 0; missingAttempt <= maxMissingRetries; missingAttempt++) {
+        const prompt = buildChunkPrompt(pendingItems, context);
+        const response = await withExponentialBackoff(
+          () =>
+            client.interactions.create({
+              model,
+              system_instruction: systemInstruction,
+              input: prompt,
+              store: false,
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: TRANSLATION_OUTPUT_SCHEMA,
+              },
+            }),
+          { maxRetries, baseDelayMs: retryBaseDelayMs },
+        );
+
+        const outputs = parseTranslatedArray(response.output_text);
+        const merged = mergeChunkTranslations(pendingItems, outputs);
+
+        for (const [id, vi] of merged.translated.entries()) {
+          translatedMap.set(id, vi);
+        }
+
+        if (merged.missingIds.length === 0) {
+          pendingItems = [];
+          break;
+        }
+
+        const missingSet = new Set(merged.missingIds);
+        pendingItems = pendingItems.filter((item) => missingSet.has(item.id));
+      }
+
+      if (pendingItems.length > 0) {
+        allMissingIds.push(...pendingItems.map((item) => item.id));
+      }
+
+      options.onChunkProgress?.(chunkIdx + 1, chunks.length);
+    }
+
+    const mergedCues: SubtitleCue[] = cues.map((cue) => {
+      const vi = translatedMap.get(cue.id);
+      if (vi === undefined) {
+        return { ...cue };
+      }
+      return { ...cue, vi };
+    });
+
+    return {
+      cues: mergedCues,
+      missingIds: allMissingIds,
+      chunkCount: chunks.length,
+      model,
+    };
+  }
+}
