@@ -1,0 +1,18 @@
+{
+  "name": "zh-sub-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ZH-VN Context Subtitle Studio Monorepo (Web + API)",
+  "scripts": {
+    "dev:api": "npm --prefix apps/api run dev",
+    "dev:web": "npm --prefix apps/web run dev",
+    "build:api": "npm --prefix apps/api run build",
+    "build:web": "npm --prefix apps/web run build",
+    "test:api": "npm --prefix apps/api test",
+    "typecheck:api": "npm --prefix apps/api run typecheck",
+    "typecheck:web": "npm --prefix apps/web run typecheck",
+    "typecheck": "npm run typecheck:api && npm run typecheck:web",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down"
+  }
+}
