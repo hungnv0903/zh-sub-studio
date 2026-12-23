@@ -405,9 +405,13 @@ export function SubtitleStudio() {
   }, []);
 
   const handleReplaceCues = useCallback(
-    (nextCues: SubtitleCue[], changedCueIds?: number[]) => {
+    (
+      nextCues: SubtitleCue[],
+      changedCueIds?: number[],
+      forceFullReplace: boolean = false,
+    ) => {
       setActiveProject((prev) => {
-        if (prev && prev.cues.length !== nextCues.length) {
+        if (forceFullReplace || (prev && prev.cues.length !== nextCues.length)) {
           fullReplaceDirtyRef.current = true;
         }
         return prev ? { ...prev, cues: nextCues } : prev;
@@ -1009,6 +1013,7 @@ export function SubtitleStudio() {
                     projectTitle={activeProject.title}
                     cues={activeProject.cues}
                     externalVideoFile={videoFilesByProject[activeProject._id] ?? null}
+                    geminiApiKey={byokKeys.geminiApiKey}
                     onSelectLocalVideo={(file) => {
                       setVideoFilesByProject((prev) => ({
                         ...prev,

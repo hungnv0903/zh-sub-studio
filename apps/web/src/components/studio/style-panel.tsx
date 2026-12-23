@@ -16,7 +16,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useEditorStyleStore } from '@/lib/editor-store';
-import { STYLE_PRESETS, type AspectRatioPreset } from '@/lib/subtitle-style';
+import {
+  STYLE_PRESETS,
+  type AspectRatioPreset,
+  type SubtitleAnimation,
+} from '@/lib/subtitle-style';
 import { msToSrtTime } from '@/lib/subtitle-time';
 
 interface StylePanelProps {
@@ -540,6 +544,45 @@ export function StylePanel({
               onChange={(e) => updateStyle({ positionY: Number(e.target.value) })}
               className="w-full accent-primary"
             />
+          </div>
+
+          <div className="space-y-1.5 border-t pt-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Hiệu ứng xuất hiện</span>
+              <span className="font-mono text-[10px] text-muted-foreground">
+                Ctrl+Z / Y
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  ['none', 'Tắt'],
+                  ['fade', 'Fade'],
+                  ['pop', 'Pop-in'],
+                  ['karaoke', 'Karaoke'],
+                ] as Array<[SubtitleAnimation, string]>
+              ).map(([value, label]) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  className="h-7 px-1 text-[11px]"
+                  variant={(style.animation ?? 'none') === value ? 'default' : 'outline'}
+                  onClick={() => updateStyle({ animation: value })}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-muted-foreground">Màu nhấn (*từ khóa*)</span>
+              <Input
+                type="color"
+                value={style.highlightColor ?? '#22D3EE'}
+                onChange={(e) => updateStyle({ highlightColor: e.target.value })}
+                className="h-7 w-14 p-0.5"
+              />
+            </div>
           </div>
         </CardContent>
       </Card>

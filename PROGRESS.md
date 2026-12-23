@@ -11,7 +11,8 @@
 | Giai đoạn 2 | API (`.ass`, Rewrite, Mongoose, BullMQ Worker, SSE) & Web Editor MVP (shadcn/ui) | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 3 | Studio Video kiểu CapCut (Giai đoạn A): Video cục bộ, Timeline sóng âm, Blur Box, Style Parity, 8 Preset, `ffmpeg.wasm` | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 4 (Slice 4A–4C) | Chuyển đổi **Video-first**: Groq Whisper ASR, tách audio trình duyệt, Cover Box mặc định 20% đáy (Blur/Solid), 4 công cụ dựng cơ bản | 🟢 Hoàn thành | `2026-12-24` |
-| Giai đoạn 5 (Mở rộng) | AI Dubbing (Edge-TTS), Hardsub OCR, Karaoke/Fade/Pop-in, WebCodecs (`mp4-muxer`), Fallback OpenRouter/Groq, Auth & Production | ⚪ Chưa bắt đầu | — |
+| Giai đoạn 5 (Slice 5A–5D) | Fallback OpenRouter `:free`, hiệu ứng `Fade`/`Pop-in`/`Karaoke` + `*từ khóa*` + phím tắt, Hardsub OCR Vision, Docker production | 🟢 Hoàn thành | `2026-12-24` |
+| Giai đoạn 6 (Tùy chọn) | AI Dubbing (Edge-TTS), Fallback ASR `gemini-transcribe-1`, WebCodecs (`mp4-muxer`), Auth/Quota | ⚪ Chưa bắt đầu | — |
 
 ---
 
@@ -150,6 +151,25 @@
 - `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
 - `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
 
-#### Bước tiếp theo đề xuất (Giai đoạn 5)
-- AI Dubbing (**Edge-TTS**), Hardsub OCR (cắt frame gửi Vision AI), hiệu ứng chữ nâng cao (`Fade`, `Pop-in`, `Karaoke` khớp TTS), xuất nhanh **Canvas + WebCodecs (`mp4-muxer`)**, Fallback OpenRouter/Groq cho dịch thuật, Auth & Docker production.
-- Ghi chú: `AsrService` hiện dùng Groq Whisper làm kênh chính; có thể bổ sung fallback tự động sang `gemini-transcribe-1` (`v1beta`) ở giai đoạn sau.
+#### Giai đoạn 5 — Hoàn thành (Slice 5A–5D)
+- [x] **Slice 5A — Multi-Provider Translation Fallback (`apps/api`):**
+  - `src/subtitles/fallback-translator.service.ts` + `fallback-translator.service.test.ts` (3 tests): gọi OpenRouter `:free` (`qwen/qwen3-235b-a22b:free`, cấu hình qua `OPENROUTER_MODEL`), cách ly timestamp, tự lọc markdown code fence, retry HTTP 429/503 exponential backoff.
+  - Tích hợp fallback tự động trong `TranslationProcessor` khi Gemini gặp lỗi và `OPENROUTER_API_KEY` có sẵn.
+- [x] **Slice 5B — Hiệu ứng phụ đề, Highlight từ khóa & Phím tắt (`apps/web`):**
+  - Mở rộng `src/lib/subtitle-style.ts` & `style-panel.tsx`: thêm hiệu ứng **`Fade`**, **`Pop-in`**, **`Karaoke`**, và nhấn mạnh từ khóa cú pháp `*từ khóa*` (đồng bộ cả Canvas 2D preview lẫn tag `.ass` `\fad`, `\t(\fscx\fscy)`, `\k`, `\c`).
+  - Thêm phím tắt toàn cục trong `video-studio.tsx`: `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` (Undo/Redo style & Blur Box) và `Space` (Phát/Tạm dừng khi không focus vào ô nhập liệu).
+- [x] **Slice 5C — Hardsub OCR Vision Pipeline (`apps/api` + `apps/web`):**
+  - Backend: `src/ocr/` (`hardsub-ocr.service.ts`, `hardsub-ocr.service.test.ts` — 3 tests, `ocr.controller.ts` `POST /ocr/extract-frames`, `ocr.module.ts`) dùng `@google/genai` v3 Vision (`gemini-helium`) + Structured Output, khử trùng lặp khung hình liên tiếp thành `SubtitleCue[]`.
+  - Frontend: `src/components/studio/hardsub-ocr-dialog.tsx` cắt ảnh JPEG nhỏ đúng vùng Cover Box trên trình duyệt (tối đa 60 khung hình, chu kỳ `1.0s`/`1.5s`/`2.0s`), **không upload video gốc**, và gọi `onReplaceCues(..., true)` để lưu trọn vẹn qua `PUT /projects/:id/cues`.
+- [x] **Slice 5D — Đóng gói Docker production:** Tạo `apps/api/Dockerfile`, `apps/web/Dockerfile` (multi-stage Node 22 alpine) và `docker-compose.prod.yml`.
+
+#### Kết quả kiểm chứng Giai đoạn 5
+- `npm --prefix apps/api test` → **PASS** (10/10 test files, **46/46 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- Smoke-test NestJS + MongoDB + Redis: `OcrModule` initialized, `GET /health` (**200**), `POST /ocr/extract-frames` rỗng → **400 Bad Request**
+- `npm --prefix apps/web run typecheck` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
+- `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
+
+#### Hạng mục tùy chọn tiếp theo (Giai đoạn 6)
+- **AI Dubbing (Edge-TTS)** (cần CLI/service TTS riêng), fallback ASR sang **`gemini-transcribe-1` (`v1beta`)** khi thiếu Groq key, tăng tốc xuất video bằng **Canvas + WebCodecs (`mp4-muxer`)**, và xác thực tài khoản / hạn mức Credit.

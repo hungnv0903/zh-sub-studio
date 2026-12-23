@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Film, Move, Pause, Play, Video } from 'lucide-react';
+import { Download, Film, Move, Pause, Play, ScanText, Video } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useEditorStyleStore } from '@/lib/editor-store';
@@ -19,6 +19,7 @@ import {
   updateCueTiming,
 } from '@/lib/subtitle-time';
 import type { SubtitleCue } from '@/lib/types';
+import { HardsubOcrDialog } from './hardsub-ocr-dialog';
 import { StylePanel } from './style-panel';
 import { VideoBurnInDialog } from './video-burn-in-dialog';
 import { WaveformTimeline } from './waveform-timeline';
@@ -27,8 +28,13 @@ interface VideoStudioProps {
   projectTitle: string;
   cues: SubtitleCue[];
   externalVideoFile?: File | null;
+  geminiApiKey?: string;
   onSelectLocalVideo?: (file: File) => void;
-  onReplaceCues: (nextCues: SubtitleCue[], changedCueIds?: number[]) => void;
+  onReplaceCues: (
+    nextCues: SubtitleCue[],
+    changedCueIds?: number[],
+    forceFullReplace?: boolean,
+  ) => void;
 }
 
 type DragMode = 'subtitle' | 'blur-move' | 'blur-resize' | 'logo-move' | null;
@@ -44,6 +50,7 @@ export function VideoStudio({
   projectTitle,
   cues,
   externalVideoFile,
+  geminiApiKey,
   onSelectLocalVideo,
   onReplaceCues,
 }: VideoStudioProps) {
@@ -68,6 +75,7 @@ export function VideoStudio({
     cues[0]?.id ?? null,
   );
   const [burnOpen, setBurnOpen] = useState(false);
+  const [ocrOpen, setOcrOpen] = useState(false);
 
   const activeVideoFile = externalVideoFile ?? localVideoFile;
 
@@ -152,6 +160,13 @@ export function VideoStudio({
     return '';
   }, [activeCue, cues, videoUrl]);
 
+  const activeCueProgress = useMemo(() => {
+    if (!activeCue) return 0.5;
+    const duration = activeCue.endMs - activeCue.startMs;
+    if (duration <= 0) return 0.5;
+    return Math.min(1, Math.max(0, (currentTimeMs - activeCue.startMs) / duration));
+  }, [activeCue, currentTimeMs]);
+
   // Draw live WYSIWYG subtitle & pinned title on Canvas using shared normalized style schema
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -166,8 +181,52 @@ export function VideoStudio({
       canvas.height,
       style,
       overlay,
+      activeCueProgress,
     );
-  }, [previewText, style, overlay, outputDims.width, outputDims.height]);
+  }, [previewText, style, overlay, activeCueProgress, outputDims.width, outputDims.height]);
+
+  // Global keyboard shortcuts: Ctrl+Z / Ctrl+Y / Space
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (isEditing) return;
+        e.preventDefault();
+        if (e.shiftKey) {
+          useEditorStyleStore.temporal.getState().redo();
+        } else {
+          useEditorStyleStore.temporal.getState().undo();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        if (isEditing) return;
+        e.preventDefault();
+        useEditorStyleStore.temporal.getState().redo();
+        return;
+      }
+
+      if (e.code === 'Space' && !isEditing && videoRef.current) {
+        e.preventDefault();
+        if (videoRef.current.paused) {
+          void videoRef.current.play();
+        } else {
+          videoRef.current.pause();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Pointer drag/resize handler for subtitle position, cover box, and logo
   useEffect(() => {
@@ -299,6 +358,16 @@ export function VideoStudio({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setOcrOpen(true)}
+              disabled={!activeVideoFile}
+            >
+              <ScanText className="size-3.5" />
+              Hardsub OCR
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -577,6 +646,22 @@ export function VideoStudio({
         blurBox={blurBox}
         videoEdit={videoEdit}
         overlay={overlay}
+      />
+
+      {/* Hardsub OCR Dialog (samples cropped frames client-side) */}
+      <HardsubOcrDialog
+        open={ocrOpen}
+        onOpenChange={setOcrOpen}
+        videoFile={activeVideoFile}
+        cropBox={blurBox}
+        geminiApiKey={geminiApiKey}
+        onComplete={(extractedCues) => {
+          onReplaceCues(
+            extractedCues,
+            extractedCues.map((c) => c.id),
+            true,
+          );
+        }}
       />
     </div>
   );

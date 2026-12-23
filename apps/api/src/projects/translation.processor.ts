@@ -4,6 +4,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Job } from 'bullmq';
 import { Model } from 'mongoose';
 import { Series, type SeriesDocument } from '../series/schemas/series.schema';
+import { FallbackTranslatorService } from '../subtitles/fallback-translator.service';
 import { GeminiTranslatorService } from '../subtitles/gemini-translator.service';
 import { lintSubtitles } from '../subtitles/subtitle-linter';
 import type {
@@ -60,6 +61,7 @@ export class TranslationProcessor extends WorkerHost {
     @InjectModel(Series.name)
     private readonly seriesModel: Model<SeriesDocument>,
     private readonly translator: GeminiTranslatorService,
+    private readonly fallbackTranslator: FallbackTranslatorService,
     private readonly eventsService: TranslationEventsService,
   ) {
     super();
@@ -113,32 +115,63 @@ export class TranslationProcessor extends WorkerHost {
     });
 
     try {
-      const result = await this.translator.translateSubtitles(project.cues, {
-        preset: effectivePreset,
-        glossary,
-        pronounRules,
-        model,
-        apiKey: byokApiKey,
-        onChunkProgress: (completed, total) => {
-          const percent = total > 0 ? Math.round((completed / total) * 100) : 100;
-          this.eventsService.emit({
-            projectId,
-            jobId,
-            status: 'translating',
-            completedChunks: completed,
-            totalChunks: total,
-            percent,
-          });
-          void this.projectModel
-            .findByIdAndUpdate(projectId, {
-              $set: {
+      let result;
+      try {
+        result = await this.translator.translateSubtitles(project.cues, {
+          preset: effectivePreset,
+          glossary,
+          pronounRules,
+          model,
+          apiKey: byokApiKey,
+          onChunkProgress: (completed, total) => {
+            const percent = total > 0 ? Math.round((completed / total) * 100) : 100;
+            this.eventsService.emit({
+              projectId,
+              jobId,
+              status: 'translating',
+              completedChunks: completed,
+              totalChunks: total,
+              percent,
+            });
+            void this.projectModel
+              .findByIdAndUpdate(projectId, {
+                $set: {
+                  completedChunks: completed,
+                  totalChunks: total,
+                },
+              })
+              .exec();
+          },
+        });
+      } catch (primaryError: unknown) {
+        if (!this.fallbackTranslator.hasAvailableFallback()) {
+          throw primaryError;
+        }
+        const reason =
+          primaryError instanceof Error ? primaryError.message : 'primary failed';
+        this.logger.warn(
+          `Gemini failed for project ${projectId} (${reason}); falling back to OpenRouter.`,
+        );
+        result = await this.fallbackTranslator.translateWithOpenRouter(
+          project.cues,
+          {
+            preset: effectivePreset,
+            glossary,
+            pronounRules,
+            onChunkProgress: (completed, total) => {
+              const percent = total > 0 ? Math.round((completed / total) * 100) : 100;
+              this.eventsService.emit({
+                projectId,
+                jobId,
+                status: 'translating',
                 completedChunks: completed,
                 totalChunks: total,
-              },
-            })
-            .exec();
-        },
-      });
+                percent,
+              });
+            },
+          },
+        );
+      }
 
       const lintIssues = lintSubtitles(result.cues);
 

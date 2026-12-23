@@ -272,6 +272,31 @@ export const apiClient = {
     );
   },
 
+  extractOcrFrames(
+    frames: Array<{ timestampMs: number; imageBase64: string; mimeType?: string }>,
+    intervalMs: number,
+    geminiApiKey?: string,
+  ): Promise<{
+    cues: Array<{
+      id: number;
+      startTime: string;
+      endTime: string;
+      startMs: number;
+      endMs: number;
+      zh: string;
+    }>;
+  }> {
+    return requestJson(
+      '/ocr/extract-frames',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ frames, intervalMs }),
+      },
+      { geminiApiKey },
+    );
+  },
+
   getExportUrl(projectId: string, format: 'srt' | 'ass'): string {
     return `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/export?format=${format}`;
   },

@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { HealthController } from './health/health.controller';
+import { OcrModule } from './ocr/ocr.module';
 import { ProjectsModule } from './projects/projects.module';
 import { SeriesModule } from './series/series.module';
 import { SubtitlesModule } from './subtitles/subtitles.module';
@@ -41,6 +42,7 @@ function parseRedisConnection(redisUrl: string) {
       }),
     }),
     SubtitlesModule,
+    OcrModule,
     SeriesModule,
     ProjectsModule,
   ],

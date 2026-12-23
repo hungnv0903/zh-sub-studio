@@ -1,5 +1,7 @@
 import type { SubtitleCue } from './types';
 
+export type SubtitleAnimation = 'none' | 'fade' | 'pop' | 'karaoke';
+
 export interface SubtitleStyle {
   fontFamily: string;
   fontSizeRatio: number;
@@ -14,6 +16,8 @@ export interface SubtitleStyle {
   bold: boolean;
   positionX: number;
   positionY: number;
+  animation?: SubtitleAnimation;
+  highlightColor?: string;
 }
 
 export type CoverBoxMode = 'blur' | 'solid';
@@ -319,6 +323,34 @@ function hexToFfmpegColor(hex: string, opacity: number = 1): string {
   return `0x${clean}@${clamp(opacity, 0, 1).toFixed(2)}`;
 }
 
+export function parseHighlightedText(
+  text: string,
+): Array<{ text: string; highlighted: boolean }> {
+  const parts: Array<{ text: string; highlighted: boolean }> = [];
+  const regex = /\*([^*]+)\*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push({
+        text: text.slice(lastIndex, match.index),
+        highlighted: false,
+      });
+    }
+    if (match[1]) {
+      parts.push({ text: match[1], highlighted: true });
+    }
+    lastIndex = regex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push({ text: text.slice(lastIndex), highlighted: false });
+  }
+
+  return parts;
+}
+
 export function drawSubtitleOnCanvas(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -326,6 +358,7 @@ export function drawSubtitleOnCanvas(
   canvasHeight: number,
   style: SubtitleStyle,
   overlay?: OverlayConfig,
+  cueProgress: number = 0.5,
 ): void {
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
   if (canvasWidth <= 0 || canvasHeight <= 0) {
@@ -378,13 +411,33 @@ export function drawSubtitleOnCanvas(
   ctx.miterLimit = 2;
 
   const lines = text.replace(/\r\n/g, '\n').split('\n');
-  const maxWidth = lines.reduce(
+  const plainLines = lines.map((line) => line.replace(/\*([^*]+)\*/g, '$1'));
+  const maxWidth = plainLines.reduce(
     (max, line) => Math.max(max, ctx.measureText(line).width),
     0,
   );
   const totalHeight = lines.length * lineHeight;
   const centerX = canvasWidth * clamp(style.positionX, 0.05, 0.95);
   const centerY = canvasHeight * clamp(style.positionY, 0.05, 0.95);
+
+  const anim = style.animation ?? 'none';
+  const progress = clamp(cueProgress, 0, 1);
+
+  if (anim === 'fade') {
+    const fadeIn = Math.min(1, progress / 0.16);
+    const fadeOut = Math.min(1, (1 - progress) / 0.14);
+    ctx.globalAlpha = Math.max(0.05, Math.min(fadeIn, fadeOut));
+  } else if (anim === 'pop') {
+    const scale =
+      progress < 0.12
+        ? 0.9 + (progress / 0.12) * 0.2
+        : progress < 0.22
+          ? 1.1 - ((progress - 0.12) / 0.1) * 0.1
+          : 1;
+    ctx.translate(centerX, centerY);
+    ctx.scale(scale, scale);
+    ctx.translate(-centerX, -centerY);
+  }
 
   if (style.backgroundEnabled) {
     const boxX = centerX - maxWidth / 2 - paddingX;
@@ -400,9 +453,13 @@ export function drawSubtitleOnCanvas(
   }
 
   const firstLineY = centerY - totalHeight / 2 + lineHeight / 2;
+  const highlightHex = style.highlightColor ?? '#22D3EE';
 
   lines.forEach((line, idx) => {
     const y = firstLineY + idx * lineHeight;
+    const plainLine = plainLines[idx] ?? line;
+    const segments = parseHighlightedText(line);
+    const lineWidth = ctx.measureText(plainLine).width;
 
     if (shadowBlur > 0 && !style.backgroundEnabled) {
       ctx.shadowColor = style.shadowColor;
@@ -417,11 +474,40 @@ export function drawSubtitleOnCanvas(
     if (strokeWidth > 0 && !style.backgroundEnabled) {
       ctx.lineWidth = strokeWidth * 2;
       ctx.strokeStyle = style.strokeColor;
-      ctx.strokeText(line, centerX, y);
+      ctx.strokeText(plainLine, centerX, y);
     }
 
-    ctx.fillStyle = style.color;
-    ctx.fillText(line, centerX, y);
+    if (anim === 'karaoke') {
+      const words = plainLine.split(/(\s+)/);
+      const activeWordCount = Math.ceil(
+        progress * words.filter((w) => w.trim().length > 0).length,
+      );
+      let wordCursor = 0;
+      let x = centerX - lineWidth / 2;
+      ctx.textAlign = 'left';
+      for (const token of words) {
+        const w = ctx.measureText(token).width;
+        const isSpoken = token.trim().length > 0 && wordCursor < activeWordCount;
+        if (token.trim().length > 0) wordCursor++;
+        ctx.fillStyle = isSpoken ? highlightHex : style.color;
+        ctx.fillText(token, x, y);
+        x += w;
+      }
+      ctx.textAlign = 'center';
+    } else if (segments.some((s) => s.highlighted)) {
+      let x = centerX - lineWidth / 2;
+      ctx.textAlign = 'left';
+      for (const seg of segments) {
+        const w = ctx.measureText(seg.text).width;
+        ctx.fillStyle = seg.highlighted ? highlightHex : style.color;
+        ctx.fillText(seg.text, x, y);
+        x += w;
+      }
+      ctx.textAlign = 'center';
+    } else {
+      ctx.fillStyle = style.color;
+      ctx.fillText(plainLine, centerX, y);
+    }
   });
 
   ctx.restore();
@@ -516,6 +602,10 @@ export function generateStyledAss(
     );
   }
 
+  const anim = style.animation ?? 'none';
+  const highlightAss = hexToAssColor(style.highlightColor ?? '#22D3EE', 1);
+  const primaryAss = hexToAssColor(style.color, 1);
+
   for (const cue of cues) {
     if (trimEnd !== null && cue.startMs >= trimEnd) continue;
     if (cue.endMs <= trimStart) continue;
@@ -525,10 +615,41 @@ export function generateStyledAss(
       adjStart + 100,
       (trimEnd !== null ? Math.min(cue.endMs, trimEnd) : cue.endMs) - trimStart,
     );
+    const durationCs = Math.max(10, Math.round((adjEnd - adjStart) / 10));
     const raw = cue.vi !== undefined && cue.vi.trim().length > 0 ? cue.vi : cue.zh;
-    const escaped = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\\N');
+    const escapedLines = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+    let animTag = '';
+    let formattedText: string;
+
+    if (anim === 'fade') {
+      animTag = '\\fad(180,150)';
+    } else if (anim === 'pop') {
+      animTag = '\\t(0,140,\\fscx108\\fscy108)\\t(140,260,\\fscx100\\fscy100)';
+    }
+
+    if (anim === 'karaoke') {
+      const plain = escapedLines.replace(/\*([^*]+)\*/g, '$1');
+      const words = plain.split(/(\s+)/);
+      const nonEmpty = words.filter((w) => w.trim().length > 0).length || 1;
+      const csPerWord = Math.max(5, Math.floor(durationCs / nonEmpty));
+      formattedText = words
+        .map((token) =>
+          token === '\n'
+            ? '\\N'
+            : token.trim().length > 0
+              ? `{\\k${csPerWord}}${token}`
+              : token,
+        )
+        .join('');
+    } else {
+      formattedText = escapedLines
+        .replace(/\*([^*]+)\*/g, `{\\c${highlightAss}}$1{\\c${primaryAss}}`)
+        .replace(/\n/g, '\\N');
+    }
+
     dialogues.push(
-      `Dialogue: 0,${msToAssTimestamp(adjStart)},${msToAssTimestamp(adjEnd)},Default,,0,0,0,,{\\an5\\pos(${posX},${posY})}${escaped}`,
+      `Dialogue: 0,${msToAssTimestamp(adjStart)},${msToAssTimestamp(adjEnd)},Default,,0,0,0,,{\\an5\\pos(${posX},${posY})${animTag}}${formattedText}`,
     );
   }
 

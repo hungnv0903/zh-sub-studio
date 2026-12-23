@@ -1,0 +1,47 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - mongo
+      - redis
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: "4000"
+      CORS_ORIGIN: "${CORS_ORIGIN:-http://localhost:3000}"
+      MONGODB_URI: "mongodb://mongo:27017/zh_sub_studio"
+      REDIS_URL: "redis://redis:6379"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-helium}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OPENROUTER_MODEL: "${OPENROUTER_MODEL:-qwen/qwen3-235b-a22b:free}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      GROQ_WHISPER_MODEL: "${GROQ_WHISPER_MODEL:-whisper-large-v3-turbo}"
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://localhost:4000}"
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
+
+volumes:
+  mongo_data:
