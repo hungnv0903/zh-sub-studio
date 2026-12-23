@@ -10,7 +10,8 @@
 | Giai đoạn 1 | Lõi Backend: `srtParser`, `subtitleLinter`, `chunkPlanner`, `geminiTranslator`, `glossaryExtractor` + Vitest | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 2 | API (`.ass`, Rewrite, Mongoose, BullMQ Worker, SSE) & Web Editor MVP (shadcn/ui) | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 3 | Studio Video kiểu CapCut (Giai đoạn A): Video cục bộ, Timeline sóng âm, Blur Box, Style Parity, 8 Preset, `ffmpeg.wasm` | 🟢 Hoàn thành | `2026-12-24` |
-| Giai đoạn 4 | CapCut nâng cao (Giai đoạn B): Karaoke/TTS, OCR/ASR, WebCodecs, Auth/Fallback & Production | ⚪ Chưa bắt đầu | — |
+| Giai đoạn 4 (Slice 4A–4C) | Chuyển đổi **Video-first**: Groq Whisper ASR, tách audio trình duyệt, Cover Box mặc định 20% đáy (Blur/Solid), 4 công cụ dựng cơ bản | 🟢 Hoàn thành | `2026-12-24` |
+| Giai đoạn 5 (Mở rộng) | AI Dubbing (Edge-TTS), Hardsub OCR, Karaoke/Fade/Pop-in, WebCodecs (`mp4-muxer`), Fallback OpenRouter/Groq, Auth & Production | ⚪ Chưa bắt đầu | — |
 
 ---
 
@@ -124,6 +125,31 @@
 - `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
 - `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
 
-#### Lưu ý & Bước tiếp theo đề xuất
-- **Giai đoạn 3B / Giai đoạn 4:** Tích hợp OCR (Hardsub) / ASR (Whisper/FunASR) / AI Dubbing (Edge-TTS), hiệu ứng Pop-in/Fade/Karaoke khớp word-level timestamps, xuất nhanh bằng Canvas + WebCodecs (`mp4-muxer`), Auth/Quota, fallback OpenRouter/Groq và đóng gói Docker production.
-- **Lưu ý thực tế với `ffmpeg.wasm`:** Tải core từ CDN `cdn.jsdelivr.net` khi người dùng bấm "Bắt đầu Burn-in MP4"; khuyến nghị chọn kèm file font `.ttf` tiếng Việt (như Noto Sans / Roboto) để libass render đủ dấu.
+#### Giai đoạn 4 — Hoàn thành (Video-first Pivot: Slice 4A, 4B, 4C)
+- [x] **Slice 4A — Đồng bộ Docs/Rules & Backend ASR (`apps/api`, NestJS 11):**
+  - Đồng bộ 2 tài liệu mới (`03:24 AM`) vào `docs/ke_hoach_webapp_dich_sub_trung.pdf` và `docs/antigravity_setup_guide.md`.
+  - Cập nhật `.agent/rules/project-rules.md` & `AGENTS.md` (giữ **NestJS 11 + shadcn/ui**, bổ sung mô hình Video-first, `groq-sdk`, audio-only upload, Cover Box mặc định 20% đáy, shared edit/overlay schema).
+  - Cài đặt `groq-sdk`, bổ sung `GROQ_WHISPER_MODEL=whisper-large-v3-turbo` vào `apps/api/.env.example`.
+  - Xây dựng `src/asr/` theo TDD: `asr-normalizer.ts`, `asr.service.ts` (`toFile` + `verbose_json`, retry HTTP 429/503 exponential backoff, BYOK `x-groq-api-key`, **chặn upload video thô**), `asr.service.test.ts` (6 tests), `asr.module.ts`.
+  - Mở rộng `Project.sourceFormat` hỗ trợ `'asr'`, đăng ký `AsrModule` và thêm endpoint `POST /projects/from-audio`.
+- [x] **Slice 4B — Luồng Video-first trên Frontend (`apps/web`, shadcn/ui):**
+  - `src/lib/audio-extractor.ts`: dùng `@ffmpeg/ffmpeg` tách audio nén nhẹ **16kHz mono 32kbps MP3** ngay trên trình duyệt (chỉ ~2–3MB, **không upload video gốc**).
+  - `src/lib/byok-storage.ts`, `byok-dialog.tsx`, `src/lib/api-client.ts`: hỗ trợ song song **Gemini API Key** (`x-gemini-api-key`) và **Groq API Key** (`x-groq-api-key`) lưu cục bộ `localStorage`; bổ sung `uploadFromAudio`.
+  - `video-first-dropzone.tsx`: kéo thả `.mp4` ngay ở màn hình chính → tách audio → ASR → tùy chọn tự động đẩy dịch nền BullMQ → mở thẳng tab **`Studio Video (CapCut)`** với video đã nạp sẵn.
+- [x] **Slice 4C — Nâng cấp Lite Video Editor (Cover Box 20% đáy + 4 công cụ dựng cơ bản):**
+  - Mở rộng schema chuẩn (`src/lib/subtitle-style.ts` & `src/lib/editor-store.ts`):
+    - **Cover Box:** bật mặc định ở 20% đáy (`enabled: true, x: 0.05, y: 0.78, width: 0.9, height: 0.2`), tùy chọn **Gaussian Blur** hoặc **Hộp màu đặc (Solid Box)**.
+    - **4 công cụ dựng video cơ bản:** Tỷ lệ khung hình (`original`, `9:16`, `16:9`, `1:1`), **Trim** (đặt Đầu/Cuối từ playhead), **Âm lượng gốc / Mute** (`0..200%`), **Tiêu đề cố định & Logo/Watermark** (ảnh cục bộ kéo thả trên stage).
+  - Cập nhật `style-panel.tsx`, `video-studio.tsx`, `video-burn-in-dialog.tsx` và `buildFfmpegBurnInArgs` để preview WYSIWYG và xuất MP4 `ffmpeg.wasm` đồng bộ (`-ss`/`-to`, `scale`+`pad`, `boxblur`/`drawbox`, `overlay` Logo, `volume=`/`-an`, burn-in `.ass` kèm Tiêu đề).
+
+#### Kết quả kiểm chứng Giai đoạn 4 (Slice 4A–4C)
+- `npm --prefix apps/api test` → **PASS** (8/8 test files, **40/40 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- Smoke-test NestJS + MongoDB + Redis: `AsrModule` initialized, `GET /health` (**200**), `POST /projects/from-audio` gửi nhầm `video/mp4` → **400 Bad Request** (đúng ràng buộc audio-only)
+- `npm --prefix apps/web run typecheck` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
+- `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
+
+#### Bước tiếp theo đề xuất (Giai đoạn 5)
+- AI Dubbing (**Edge-TTS**), Hardsub OCR (cắt frame gửi Vision AI), hiệu ứng chữ nâng cao (`Fade`, `Pop-in`, `Karaoke` khớp TTS), xuất nhanh **Canvas + WebCodecs (`mp4-muxer`)**, Fallback OpenRouter/Groq cho dịch thuật, Auth & Docker production.
+- Ghi chú: `AsrService` hiện dùng Groq Whisper làm kênh chính; có thể bổ sung fallback tự động sang `gemini-transcribe-1` (`v1beta`) ở giai đoạn sau.

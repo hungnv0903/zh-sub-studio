@@ -8,6 +8,8 @@ import { useEditorStyleStore } from '@/lib/editor-store';
 import {
   drawSubtitleOnCanvas,
   generateStyledAss,
+  hexToRgba,
+  resolveOutputDimensions,
 } from '@/lib/subtitle-style';
 import {
   findActiveCue,
@@ -24,14 +26,25 @@ import { WaveformTimeline } from './waveform-timeline';
 interface VideoStudioProps {
   projectTitle: string;
   cues: SubtitleCue[];
+  externalVideoFile?: File | null;
+  onSelectLocalVideo?: (file: File) => void;
   onReplaceCues: (nextCues: SubtitleCue[], changedCueIds?: number[]) => void;
 }
 
-type DragMode = 'subtitle' | 'blur-move' | 'blur-resize' | null;
+type DragMode = 'subtitle' | 'blur-move' | 'blur-resize' | 'logo-move' | null;
+
+const ASPECT_CLASS: Record<string, string> = {
+  original: 'aspect-video w-full',
+  '16:9': 'aspect-video w-full',
+  '9:16': 'aspect-[9/16] max-h-[65vh] mx-auto',
+  '1:1': 'aspect-square max-h-[62vh] mx-auto',
+};
 
 export function VideoStudio({
   projectTitle,
   cues,
+  externalVideoFile,
+  onSelectLocalVideo,
   onReplaceCues,
 }: VideoStudioProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -40,15 +53,45 @@ export function VideoStudio({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [videoFile, setVideoFile] = useState<File | null>(null);
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [videoMeta, setVideoMeta] = useState({ width: 1280, height: 720, durationMs: 0 });
+  const [localVideoFile, setLocalVideoFile] = useState<File | null>(
+    externalVideoFile ?? null,
+  );
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [videoMeta, setVideoMeta] = useState({
+    width: 1280,
+    height: 720,
+    durationMs: 0,
+  });
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [selectedCueId, setSelectedCueId] = useState<number | null>(
     cues[0]?.id ?? null,
   );
   const [burnOpen, setBurnOpen] = useState(false);
+
+  const activeVideoFile = externalVideoFile ?? localVideoFile;
+
+  const videoUrl = useMemo(() => {
+    if (!activeVideoFile) return null;
+    return URL.createObjectURL(activeVideoFile);
+  }, [activeVideoFile]);
+
+  const logoUrl = useMemo(() => {
+    if (!logoFile) return null;
+    return URL.createObjectURL(logoFile);
+  }, [logoFile]);
+
+  useEffect(() => {
+    return () => {
+      if (videoUrl) URL.revokeObjectURL(videoUrl);
+    };
+  }, [videoUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (logoUrl) URL.revokeObjectURL(logoUrl);
+    };
+  }, [logoUrl]);
 
   const dragStateRef = useRef<{
     mode: DragMode;
@@ -70,17 +113,29 @@ export function VideoStudio({
 
   const style = useEditorStyleStore((s) => s.style);
   const blurBox = useEditorStyleStore((s) => s.blurBox);
+  const videoEdit = useEditorStyleStore((s) => s.videoEdit);
+  const overlay = useEditorStyleStore((s) => s.overlay);
   const updateStyle = useEditorStyleStore((s) => s.updateStyle);
   const updateBlurBox = useEditorStyleStore((s) => s.updateBlurBox);
+  const updateOverlay = useEditorStyleStore((s) => s.updateOverlay);
 
-  // Clean up object URL on unmount or replacement
+  const outputDims = useMemo(
+    () =>
+      resolveOutputDimensions(
+        videoMeta.width,
+        videoMeta.height,
+        videoEdit.aspectRatio,
+      ),
+    [videoMeta.width, videoMeta.height, videoEdit.aspectRatio],
+  );
+
+  // Sync volume & mute directly onto the HTML5 <video> element
   useEffect(() => {
-    return () => {
-      if (videoUrl) {
-        URL.revokeObjectURL(videoUrl);
-      }
-    };
-  }, [videoUrl]);
+    const el = videoRef.current;
+    if (!el) return;
+    el.muted = videoEdit.muted;
+    el.volume = Math.min(1, Math.max(0, videoEdit.volume));
+  }, [videoEdit.muted, videoEdit.volume, videoElement]);
 
   const activeCue = useMemo(
     () => findActiveCue(cues, currentTimeMs),
@@ -97,17 +152,24 @@ export function VideoStudio({
     return '';
   }, [activeCue, cues, videoUrl]);
 
-  // Draw live WYSIWYG subtitle overlay on Canvas using shared normalized style schema
+  // Draw live WYSIWYG subtitle & pinned title on Canvas using shared normalized style schema
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    drawSubtitleOnCanvas(ctx, previewText, canvas.width, canvas.height, style);
-  }, [previewText, style, videoMeta.width, videoMeta.height]);
+    drawSubtitleOnCanvas(
+      ctx,
+      previewText,
+      canvas.width,
+      canvas.height,
+      style,
+      overlay,
+    );
+  }, [previewText, style, overlay, outputDims.width, outputDims.height]);
 
-  // Pointer drag/resize handler for subtitle position & Blur Box
+  // Pointer drag/resize handler for subtitle position, cover box, and logo
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
       const stage = stageRef.current;
@@ -133,6 +195,10 @@ export function VideoStudio({
         const nextW = Math.min(1 - drag.initialX, Math.max(0.08, drag.initialW + dx));
         const nextH = Math.min(1 - drag.initialY, Math.max(0.04, drag.initialH + dy));
         updateBlurBox({ width: nextW, height: nextH });
+      } else if (drag.mode === 'logo-move') {
+        const nextX = Math.min(0.95, Math.max(0.05, drag.initialX + dx));
+        const nextY = Math.min(0.95, Math.max(0.05, drag.initialY + dy));
+        updateOverlay({ logoX: nextX, logoY: nextY });
       }
     };
 
@@ -146,16 +212,12 @@ export function VideoStudio({
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
     };
-  }, [updateStyle, updateBlurBox]);
+  }, [updateStyle, updateBlurBox, updateOverlay]);
 
   const handleSelectVideoFile = (file: File | null) => {
     if (!file) return;
-    if (videoUrl) {
-      URL.revokeObjectURL(videoUrl);
-    }
-    const nextUrl = URL.createObjectURL(file);
-    setVideoFile(file);
-    setVideoUrl(nextUrl);
+    setLocalVideoFile(file);
+    onSelectLocalVideo?.(file);
     setCurrentTimeMs(0);
     setPlaying(false);
   };
@@ -164,6 +226,9 @@ export function VideoStudio({
     const el = videoRef.current;
     if (!el) return;
     if (el.paused) {
+      if (videoEdit.trimStartMs > 0 && currentTimeMs < videoEdit.trimStartMs) {
+        el.currentTime = videoEdit.trimStartMs / 1000;
+      }
       await el.play();
     } else {
       el.pause();
@@ -182,9 +247,14 @@ export function VideoStudio({
     const content = generateStyledAss(
       cues,
       style,
-      videoMeta.width,
-      videoMeta.height,
+      outputDims.width,
+      outputDims.height,
       projectTitle,
+      {
+        trimStartMs: videoEdit.trimStartMs,
+        trimEndMs: videoEdit.trimEndMs,
+        overlay,
+      },
     );
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -196,7 +266,7 @@ export function VideoStudio({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_310px]">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
       <div className="space-y-3 min-w-0">
         {/* Local Video Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3 py-2">
@@ -215,11 +285,11 @@ export function VideoStudio({
               onClick={() => fileInputRef.current?.click()}
             >
               <Video className="size-3.5" />
-              {videoFile ? 'Đổi video cục bộ' : 'Chọn video cục bộ'}
+              {activeVideoFile ? 'Đổi video cục bộ' : 'Chọn video cục bộ'}
             </Button>
-            {videoFile ? (
-              <Badge variant="secondary" className="max-w-52 truncate text-[11px]">
-                {videoFile.name} · {videoMeta.width}×{videoMeta.height}
+            {activeVideoFile ? (
+              <Badge variant="secondary" className="max-w-60 truncate text-[11px]">
+                {activeVideoFile.name} · {outputDims.width}×{outputDims.height}
               </Badge>
             ) : (
               <span className="text-[11px] text-muted-foreground">
@@ -243,7 +313,7 @@ export function VideoStudio({
               type="button"
               size="sm"
               onClick={() => setBurnOpen(true)}
-              disabled={!videoFile || cues.length === 0}
+              disabled={!activeVideoFile || cues.length === 0}
             >
               <Film className="size-3.5" />
               Burn-in MP4
@@ -251,81 +321,82 @@ export function VideoStudio({
           </div>
         </div>
 
-        {/* WYSIWYG Video + Canvas + Blur Box Stage */}
+        {/* WYSIWYG Video + Cover Box + Logo + Canvas Stage */}
         <div className="overflow-hidden rounded-xl border bg-zinc-950">
-          <div
-            ref={stageRef}
-            className="relative mx-auto flex aspect-video w-full select-none items-center justify-center overflow-hidden bg-zinc-950"
-          >
-            {videoUrl ? (
-              <video
-                ref={(el) => {
-                  videoRef.current = el;
-                  setVideoElement(el);
-                }}
-                src={videoUrl}
-                className="h-full w-full object-contain"
-                playsInline
-                onLoadedMetadata={(e) => {
-                  const el = e.currentTarget;
-                  setVideoMeta({
-                    width: el.videoWidth || 1280,
-                    height: el.videoHeight || 720,
-                    durationMs: Math.round((el.duration || 0) * 1000),
-                  });
-                }}
-                onTimeUpdate={(e) => {
-                  setCurrentTimeMs(Math.round(e.currentTarget.currentTime * 1000));
-                }}
-                onPlay={() => setPlaying(true)}
-                onPause={() => setPlaying(false)}
-                onEnded={() => setPlaying(false)}
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-2 px-4 text-center text-zinc-400">
-                <Video className="size-10 opacity-60" />
-                <p className="text-sm font-medium text-zinc-200">
-                  Xem trước phụ đề WYSIWYG
-                </p>
-                <p className="max-w-sm text-xs">
-                  Chọn video MP4/WebM từ máy để kéo thả vị trí phụ đề, căn khung làm mờ Blur Box và đồng bộ sóng âm timeline.
-                </p>
-              </div>
-            )}
+          <div className="flex w-full items-center justify-center bg-zinc-950 p-2">
+            <div
+              ref={stageRef}
+              className={`relative flex select-none items-center justify-center overflow-hidden bg-black ${ASPECT_CLASS[videoEdit.aspectRatio] ?? 'aspect-video w-full'}`}
+            >
+              {videoUrl ? (
+                <video
+                  ref={(el) => {
+                    videoRef.current = el;
+                    setVideoElement(el);
+                  }}
+                  src={videoUrl}
+                  className="h-full w-full object-contain"
+                  playsInline
+                  onLoadedMetadata={(e) => {
+                    const el = e.currentTarget;
+                    setVideoMeta({
+                      width: el.videoWidth || 1280,
+                      height: el.videoHeight || 720,
+                      durationMs: Math.round((el.duration || 0) * 1000),
+                    });
+                  }}
+                  onTimeUpdate={(e) => {
+                    const ms = Math.round(e.currentTarget.currentTime * 1000);
+                    setCurrentTimeMs(ms);
+                    if (
+                      videoEdit.trimEndMs !== null &&
+                      ms >= videoEdit.trimEndMs &&
+                      !e.currentTarget.paused
+                    ) {
+                      e.currentTarget.pause();
+                    }
+                  }}
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => setPlaying(false)}
+                  onEnded={() => setPlaying(false)}
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 px-4 text-center text-zinc-400">
+                  <Video className="size-10 opacity-60" />
+                  <p className="text-sm font-medium text-zinc-200">
+                    Xem trước phụ đề WYSIWYG
+                  </p>
+                  <p className="max-w-sm text-xs">
+                    Chọn video MP4 từ máy để căn khung che sub Trung (mặc định 20% đáy), đổi tỷ lệ 9:16/16:9/1:1, chỉnh âm lượng và chèn Logo.
+                  </p>
+                </div>
+              )}
 
-            {/* Draggable & Resizable Blur Box Preview */}
-            {blurBox.enabled ? (
-              <div
-                style={{
-                  left: `${blurBox.x * 100}%`,
-                  top: `${blurBox.y * 100}%`,
-                  width: `${blurBox.width * 100}%`,
-                  height: `${blurBox.height * 100}%`,
-                  backdropFilter: `blur(${blurBox.blurStrength}px)`,
-                  WebkitBackdropFilter: `blur(${blurBox.blurStrength}px)`,
-                }}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  dragStateRef.current = {
-                    mode: 'blur-move',
-                    startX: e.clientX,
-                    startY: e.clientY,
-                    initialX: blurBox.x,
-                    initialY: blurBox.y,
-                    initialW: blurBox.width,
-                    initialH: blurBox.height,
-                  };
-                }}
-                className="absolute z-10 cursor-move rounded border border-dashed border-sky-400/90 bg-white/10"
-              >
-                <span className="pointer-events-none absolute top-1 left-1 rounded bg-sky-500/80 px-1 py-0.5 text-[9px] font-medium text-white">
-                  Blur Box
-                </span>
+              {/* Default Bottom 20% Cover Box (Blur or Solid) */}
+              {blurBox.enabled ? (
                 <div
+                  style={{
+                    left: `${blurBox.x * 100}%`,
+                    top: `${blurBox.y * 100}%`,
+                    width: `${blurBox.width * 100}%`,
+                    height: `${blurBox.height * 100}%`,
+                    ...(blurBox.mode === 'solid'
+                      ? {
+                          backgroundColor: hexToRgba(
+                            blurBox.solidColor,
+                            blurBox.solidOpacity,
+                          ),
+                        }
+                      : {
+                          backdropFilter: `blur(${blurBox.blurStrength}px)`,
+                          WebkitBackdropFilter: `blur(${blurBox.blurStrength}px)`,
+                          backgroundColor: 'rgba(255,255,255,0.08)',
+                        }),
+                  }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     dragStateRef.current = {
-                      mode: 'blur-resize',
+                      mode: 'blur-move',
                       startX: e.clientX,
                       startY: e.clientY,
                       initialX: blurBox.x,
@@ -334,45 +405,93 @@ export function VideoStudio({
                       initialH: blurBox.height,
                     };
                   }}
-                  className="absolute right-0 bottom-0 size-4 cursor-nwse-resize rounded-tl bg-sky-400/90"
-                  title="Kéo để thay đổi kích thước"
+                  className="absolute z-10 cursor-move rounded border border-dashed border-sky-400/90"
+                >
+                  <span className="pointer-events-none absolute top-1 left-1 rounded bg-sky-500/80 px-1 py-0.5 text-[9px] font-medium text-white">
+                    {blurBox.mode === 'solid' ? 'Solid Cover' : 'Blur Box'}
+                  </span>
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      dragStateRef.current = {
+                        mode: 'blur-resize',
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        initialX: blurBox.x,
+                        initialY: blurBox.y,
+                        initialW: blurBox.width,
+                        initialH: blurBox.height,
+                      };
+                    }}
+                    className="absolute right-0 bottom-0 size-4 cursor-nwse-resize rounded-tl bg-sky-400/90"
+                    title="Kéo để thay đổi kích thước"
+                  />
+                </div>
+              ) : null}
+
+              {/* Draggable Logo Watermark */}
+              {logoUrl ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={logoUrl}
+                  alt="Logo watermark"
+                  draggable={false}
+                  style={{
+                    left: `${overlay.logoX * 100}%`,
+                    top: `${overlay.logoY * 100}%`,
+                    width: `${overlay.logoScale * 100}%`,
+                    opacity: overlay.logoOpacity,
+                  }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    dragStateRef.current = {
+                      mode: 'logo-move',
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      initialX: overlay.logoX,
+                      initialY: overlay.logoY,
+                      initialW: 0,
+                      initialH: 0,
+                    };
+                  }}
+                  className="absolute z-15 -translate-x-1/2 -translate-y-1/2 cursor-move select-none"
                 />
-              </div>
-            ) : null}
+              ) : null}
 
-            {/* Live Canvas 2D Subtitle Renderer */}
-            <canvas
-              ref={canvasRef}
-              width={videoMeta.width}
-              height={videoMeta.height}
-              className="pointer-events-none absolute inset-0 z-20 h-full w-full object-contain"
-            />
+              {/* Live Canvas 2D Subtitle + Title Renderer */}
+              <canvas
+                ref={canvasRef}
+                width={outputDims.width}
+                height={outputDims.height}
+                className="pointer-events-none absolute inset-0 z-20 h-full w-full object-contain"
+              />
 
-            {/* Draggable Subtitle Position Handle */}
-            <button
-              type="button"
-              style={{
-                left: `${style.positionX * 100}%`,
-                top: `${style.positionY * 100}%`,
-              }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                dragStateRef.current = {
-                  mode: 'subtitle',
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  initialX: style.positionX,
-                  initialY: style.positionY,
-                  initialW: 0,
-                  initialH: 0,
-                };
-              }}
-              className="absolute z-30 flex -translate-x-1/2 -translate-y-1/2 cursor-grab items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] text-white/80 opacity-0 ring-1 ring-white/40 transition-opacity hover:opacity-100 active:cursor-grabbing"
-              title="Kéo để di chuyển vị trí phụ đề"
-            >
-              <Move className="size-2.5" />
-              Kéo vị trí
-            </button>
+              {/* Draggable Subtitle Position Handle */}
+              <button
+                type="button"
+                style={{
+                  left: `${style.positionX * 100}%`,
+                  top: `${style.positionY * 100}%`,
+                }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  dragStateRef.current = {
+                    mode: 'subtitle',
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    initialX: style.positionX,
+                    initialY: style.positionY,
+                    initialW: 0,
+                    initialH: 0,
+                  };
+                }}
+                className="absolute z-30 flex -translate-x-1/2 -translate-y-1/2 cursor-grab items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] text-white/80 opacity-0 ring-1 ring-white/40 transition-opacity hover:opacity-100 active:cursor-grabbing"
+                title="Kéo để di chuyển vị trí phụ đề"
+              >
+                <Move className="size-2.5" />
+                Kéo vị trí
+              </button>
+            </div>
           </div>
 
           {/* Transport Bar */}
@@ -436,20 +555,28 @@ export function VideoStudio({
         />
       </div>
 
-      {/* Right Style & Blur Box Inspector */}
-      <StylePanel />
+      {/* Right Style, Cover Box & Video Tools Inspector */}
+      <StylePanel
+        currentTimeMs={currentTimeMs}
+        durationMs={videoMeta.durationMs}
+        logoFile={logoFile}
+        onSelectLogoFile={setLogoFile}
+      />
 
       {/* Client-side ffmpeg.wasm Burn-in Dialog */}
       <VideoBurnInDialog
         open={burnOpen}
         onOpenChange={setBurnOpen}
-        videoFile={videoFile}
+        videoFile={activeVideoFile}
+        logoFile={logoFile}
         videoWidth={videoMeta.width}
         videoHeight={videoMeta.height}
         projectTitle={projectTitle}
         cues={cues}
         style={style}
         blurBox={blurBox}
+        videoEdit={videoEdit}
+        overlay={overlay}
       />
     </div>
   );

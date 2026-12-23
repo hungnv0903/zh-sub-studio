@@ -34,6 +34,7 @@ import { ProjectsService } from './projects.service';
 import { TranslationEventsService } from './translation.events';
 
 const MAX_SUBTITLE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_AUDIO_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
 
 @Controller('projects')
 export class ProjectsController {
@@ -53,6 +54,20 @@ export class ProjectsController {
     @Body() dto: UploadProjectDto,
   ) {
     return this.projectsService.uploadProject(file, dto);
+  }
+
+  @Post('from-audio')
+  @UseInterceptors(
+    FileInterceptor('audio', {
+      limits: { fileSize: MAX_AUDIO_FILE_BYTES },
+    }),
+  )
+  fromAudio(
+    @UploadedFile() file: Express.Multer.File,
+    @Body() dto: UploadProjectDto,
+    @Headers('x-groq-api-key') groqApiKey?: string,
+  ) {
+    return this.projectsService.createFromAudio(file, dto, groqApiKey);
   }
 
   @Post('batch-translate')

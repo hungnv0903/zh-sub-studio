@@ -71,7 +71,7 @@ export interface ProjectSummary {
   title: string;
   seriesId?: string;
   originalFilename: string;
-  sourceFormat: 'srt' | 'ass';
+  sourceFormat: 'srt' | 'ass' | 'asr';
   encoding: string;
   preset: TranslationPresetId;
   status: ProjectStatus;

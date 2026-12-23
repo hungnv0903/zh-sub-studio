@@ -9,6 +9,7 @@ import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import { Model, Types } from 'mongoose';
+import { AsrService } from '../asr/asr.service';
 import { Series, type SeriesDocument } from '../series/schemas/series.schema';
 import { buildAss, parseAssBuffer } from '../subtitles/ass-parser';
 import { DEFAULT_CHUNK_SIZE } from '../subtitles/chunk-planner';
@@ -48,6 +49,7 @@ export class ProjectsService {
     private readonly translationQueue: Queue<TranslationJobData>,
     private readonly glossaryExtractor: GlossaryExtractorService,
     private readonly inlineRewriteService: InlineRewriteService,
+    private readonly asrService: AsrService,
     private readonly eventsService: TranslationEventsService,
   ) {}
 
@@ -114,6 +116,69 @@ export class ProjectsService {
       missingIds: [],
       completedChunks: 0,
       totalChunks: Math.ceil(parsed.cues.length / DEFAULT_CHUNK_SIZE),
+    });
+  }
+
+  async createFromAudio(
+    file: Express.Multer.File,
+    dto: UploadProjectDto,
+    groqApiKey?: string,
+  ): Promise<ProjectDocument> {
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      throw new BadRequestException('Compressed audio file is required for ASR.');
+    }
+
+    let asrResult;
+    try {
+      asrResult = await this.asrService.transcribeAudio({
+        buffer: file.buffer,
+        filename: file.originalname,
+        mimeType: file.mimetype || 'audio/mpeg',
+        apiKey: groqApiKey,
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'ASR transcription failed.';
+      throw new BadRequestException(message);
+    }
+
+    if (asrResult.cues.length === 0) {
+      throw new BadRequestException('No Chinese speech detected in audio track.');
+    }
+
+    let seriesGlossary: GlossaryEntry[] = [];
+    let seriesPronouns: PronounRule[] = [];
+    let seriesPreset = dto.preset;
+    let seriesObjectId: Types.ObjectId | undefined;
+
+    if (dto.seriesId) {
+      const series = await this.seriesModel.findById(dto.seriesId).exec();
+      if (!series) {
+        throw new NotFoundException(`Series "${dto.seriesId}" not found.`);
+      }
+      seriesObjectId = series._id;
+      seriesGlossary = series.glossary;
+      seriesPronouns = series.pronounRules;
+      seriesPreset = seriesPreset ?? series.preset;
+    }
+
+    const lintIssues = lintSubtitles(asrResult.cues);
+    const defaultTitle = file.originalname.replace(/\.(mp3|ogg|wav|m4a|flac|opus|webm)$/i, '');
+
+    return this.projectModel.create({
+      title: dto.title?.trim() || defaultTitle,
+      seriesId: seriesObjectId,
+      originalFilename: file.originalname,
+      sourceFormat: 'asr',
+      encoding: 'utf-8',
+      preset: seriesPreset ?? 'xianxia_costume',
+      status: 'draft',
+      cues: asrResult.cues,
+      glossary: seriesGlossary,
+      pronounRules: seriesPronouns,
+      lintIssues,
+      missingIds: [],
+      completedChunks: 0,
+      totalChunks: Math.ceil(asrResult.cues.length / DEFAULT_CHUNK_SIZE),
     });
   }
 

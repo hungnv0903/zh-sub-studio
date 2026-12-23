@@ -18,8 +18,11 @@ import { Progress } from '@/components/ui/progress';
 import {
   buildFfmpegBurnInArgs,
   generateStyledAss,
+  resolveOutputDimensions,
   type BlurBoxConfig,
+  type OverlayConfig,
   type SubtitleStyle,
+  type VideoEditConfig,
 } from '@/lib/subtitle-style';
 import type { SubtitleCue } from '@/lib/types';
 
@@ -27,12 +30,15 @@ interface VideoBurnInDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   videoFile: File | null;
+  logoFile: File | null;
   videoWidth: number;
   videoHeight: number;
   projectTitle: string;
   cues: SubtitleCue[];
   style: SubtitleStyle;
   blurBox: BlurBoxConfig;
+  videoEdit: VideoEditConfig;
+  overlay: OverlayConfig;
 }
 
 const CORE_BASE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd';
@@ -41,12 +47,15 @@ export function VideoBurnInDialog({
   open,
   onOpenChange,
   videoFile,
+  logoFile,
   videoWidth,
   videoHeight,
   projectTitle,
   cues,
   style,
   blurBox,
+  videoEdit,
+  overlay,
 }: VideoBurnInDialogProps) {
   const ffmpegRef = useRef<FFmpeg | null>(null);
   const [fontFile, setFontFile] = useState<File | null>(null);
@@ -55,6 +64,12 @@ export function VideoBurnInDialog({
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
+
+  const outDims = resolveOutputDimensions(
+    videoWidth,
+    videoHeight,
+    videoEdit.aspectRatio,
+  );
 
   const handleClose = (next: boolean) => {
     if (running) return;
@@ -101,10 +116,17 @@ export function VideoBurnInDialog({
       const assName = 'subtitles.ass';
       const outputName = 'output.mp4';
 
-      setStage('Đang nạp video & phụ đề vào bộ nhớ ảo...');
+      setStage('Đang nạp video, logo & phụ đề vào bộ nhớ ảo...');
       setProgress(10);
 
       await ffmpeg.writeFile(inputName, await fetchFile(videoFile));
+
+      let logoName: string | undefined;
+      if (logoFile) {
+        const logoExt = logoFile.name.split('.').pop()?.toLowerCase() || 'png';
+        logoName = `logo.${logoExt}`;
+        await ffmpeg.writeFile(logoName, await fetchFile(logoFile));
+      }
 
       let fontsDir: string | undefined;
       if (fontFile) {
@@ -120,9 +142,14 @@ export function VideoBurnInDialog({
       const assContent = generateStyledAss(
         cues,
         style,
-        videoWidth,
-        videoHeight,
+        outDims.width,
+        outDims.height,
         projectTitle,
+        {
+          trimStartMs: videoEdit.trimStartMs,
+          trimEndMs: videoEdit.trimEndMs,
+          overlay,
+        },
       );
       await ffmpeg.writeFile(assName, new TextEncoder().encode(assContent));
 
@@ -131,12 +158,15 @@ export function VideoBurnInDialog({
         outputName,
         assName,
         blurBox,
+        videoEdit,
+        overlay,
+        logoName,
         videoWidth,
         videoHeight,
         fontsDir,
       });
 
-      setStage('Đang xử lý Blur Box & đóng cứng phụ đề...');
+      setStage('Đang xử lý khung hình, che sub & đóng cứng phụ đề...');
       await ffmpeg.exec(args);
 
       const data = await ffmpeg.readFile(outputName);
@@ -174,24 +204,27 @@ export function VideoBurnInDialog({
             Xuất Video MP4 trực tiếp trên trình duyệt (ffmpeg.wasm)
           </DialogTitle>
           <DialogDescription>
-            Video được xử lý 100% cục bộ bằng cùng schema style & Blur Box đang xem trước — tuyệt đối không upload video gốc lên máy chủ.
+            Áp dụng đồng bộ: Trim, tỷ lệ khung hình, âm lượng, che sub ({blurBox.mode === 'solid' ? 'Solid' : 'Blur'}), Logo/Tiêu đề và phụ đề Việt — 100% cục bộ.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 text-xs">
           <div className="rounded-lg border bg-muted/40 p-3 space-y-1">
             <div>
-              <strong>Video:</strong> {videoFile?.name ?? 'Chưa chọn'} ({videoWidth}×
-              {videoHeight})
+              <strong>Video:</strong> {videoFile?.name ?? 'Chưa chọn'} →{' '}
+              <span className="font-mono">
+                {outDims.width}×{outDims.height} ({videoEdit.aspectRatio})
+              </span>
             </div>
             <div>
-              <strong>Số dòng phụ đề:</strong> {cues.length}
+              <strong>Số dòng phụ đề:</strong> {cues.length} ·{' '}
+              <strong>Che sub:</strong>{' '}
+              {blurBox.enabled ? (blurBox.mode === 'solid' ? 'Hộp màu đặc' : 'Gaussian Blur') : 'Tắt'}
             </div>
             <div>
-              <strong>Blur Box:</strong>{' '}
-              {blurBox.enabled
-                ? `Bật (${Math.round(blurBox.width * 100)}%×${Math.round(blurBox.height * 100)}%, blur ${blurBox.blurStrength}px)`
-                : 'Tắt'}
+              <strong>Âm thanh:</strong>{' '}
+              {videoEdit.muted ? 'Tắt tiếng' : `${Math.round(videoEdit.volume * 100)}%`} ·{' '}
+              <strong>Logo:</strong> {logoFile ? logoFile.name : 'Không'}
             </div>
           </div>
 
@@ -235,9 +268,7 @@ export function VideoBurnInDialog({
             Đóng
           </Button>
           {outputUrl ? (
-            <Button
-              render={<a href={outputUrl} download={safeFilename} />}
-            >
+            <Button render={<a href={outputUrl} download={safeFilename} />}>
               <Download className="size-3.5" />
               Tải {safeFilename}
             </Button>

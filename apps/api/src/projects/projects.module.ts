@@ -1,6 +1,7 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { AsrModule } from '../asr/asr.module';
 import { Series, SeriesSchema } from '../series/schemas/series.schema';
 import { SubtitlesModule } from '../subtitles/subtitles.module';
 import { ProjectsController } from './projects.controller';
@@ -20,6 +21,7 @@ import {
     ]),
     BullModule.registerQueue({ name: TRANSLATION_QUEUE_NAME }),
     SubtitlesModule,
+    AsrModule,
   ],
   controllers: [ProjectsController],
   providers: [ProjectsService, TranslationEventsService, TranslationProcessor],

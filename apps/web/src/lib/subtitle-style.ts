@@ -16,13 +16,40 @@ export interface SubtitleStyle {
   positionY: number;
 }
 
+export type CoverBoxMode = 'blur' | 'solid';
+
 export interface BlurBoxConfig {
   enabled: boolean;
+  mode: CoverBoxMode;
   x: number;
   y: number;
   width: number;
   height: number;
   blurStrength: number;
+  solidColor: string;
+  solidOpacity: number;
+}
+
+export type AspectRatioPreset = 'original' | '16:9' | '9:16' | '1:1';
+
+export interface VideoEditConfig {
+  aspectRatio: AspectRatioPreset;
+  trimStartMs: number;
+  trimEndMs: number | null;
+  volume: number;
+  muted: boolean;
+}
+
+export interface OverlayConfig {
+  titleText: string;
+  titleY: number;
+  titleColor: string;
+  titleBgColor: string;
+  titleBgOpacity: number;
+  logoX: number;
+  logoY: number;
+  logoScale: number;
+  logoOpacity: number;
 }
 
 export interface SubtitleStylePreset {
@@ -32,13 +59,37 @@ export interface SubtitleStylePreset {
   style: SubtitleStyle;
 }
 
+// Default cover box automatically initialized at bottom 20% to mask original Chinese hardsubs
 export const DEFAULT_BLUR_BOX: BlurBoxConfig = {
-  enabled: false,
-  x: 0.1,
-  y: 0.8,
-  width: 0.8,
-  height: 0.12,
-  blurStrength: 16,
+  enabled: true,
+  mode: 'blur',
+  x: 0.05,
+  y: 0.78,
+  width: 0.9,
+  height: 0.2,
+  blurStrength: 18,
+  solidColor: '#000000',
+  solidOpacity: 0.85,
+};
+
+export const DEFAULT_VIDEO_EDIT: VideoEditConfig = {
+  aspectRatio: 'original',
+  trimStartMs: 0,
+  trimEndMs: null,
+  volume: 1,
+  muted: false,
+};
+
+export const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
+  titleText: '',
+  titleY: 0.08,
+  titleColor: '#FFFFFF',
+  titleBgColor: '#000000',
+  titleBgOpacity: 0.65,
+  logoX: 0.86,
+  logoY: 0.08,
+  logoScale: 0.12,
+  logoOpacity: 0.9,
 };
 
 export const STYLE_PRESETS: SubtitleStylePreset[] = [
@@ -59,7 +110,7 @@ export const STYLE_PRESETS: SubtitleStylePreset[] = [
       backgroundOpacity: 0.65,
       bold: true,
       positionX: 0.5,
-      positionY: 0.85,
+      positionY: 0.86,
     },
   },
   {
@@ -210,6 +261,25 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function makeEven(n: number): number {
+  const rounded = Math.max(2, Math.round(n));
+  return rounded % 2 === 0 ? rounded : rounded - 1;
+}
+
+export function resolveOutputDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  aspectRatio: AspectRatioPreset,
+): { width: number; height: number } {
+  if (aspectRatio === '9:16') return { width: 1080, height: 1920 };
+  if (aspectRatio === '16:9') return { width: 1920, height: 1080 };
+  if (aspectRatio === '1:1') return { width: 1080, height: 1080 };
+  return {
+    width: makeEven(Math.max(320, sourceWidth)),
+    height: makeEven(Math.max(240, sourceHeight)),
+  };
+}
+
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace('#', '').trim();
   if (clean.length === 3) {
@@ -244,15 +314,52 @@ export function hexToAssColor(hex: string, opacity: number = 1): string {
     .toUpperCase()}`;
 }
 
+function hexToFfmpegColor(hex: string, opacity: number = 1): string {
+  const clean = hex.replace('#', '').padEnd(6, '0').slice(0, 6);
+  return `0x${clean}@${clamp(opacity, 0, 1).toFixed(2)}`;
+}
+
 export function drawSubtitleOnCanvas(
   ctx: CanvasRenderingContext2D,
   text: string,
   canvasWidth: number,
   canvasHeight: number,
   style: SubtitleStyle,
+  overlay?: OverlayConfig,
 ): void {
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
-  if (!text.trim() || canvasWidth <= 0 || canvasHeight <= 0) {
+  if (canvasWidth <= 0 || canvasHeight <= 0) {
+    return;
+  }
+
+  // Optional pinned header title
+  if (overlay && overlay.titleText.trim().length > 0) {
+    const titleFontSize = Math.max(12, Math.round(canvasHeight * 0.042));
+    ctx.save();
+    ctx.font = `700 ${titleFontSize}px ${style.fontFamily}, "Segoe UI", Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const titleY = canvasHeight * clamp(overlay.titleY, 0.04, 0.3);
+    const titleW = ctx.measureText(overlay.titleText).width;
+    const padX = titleFontSize * 0.6;
+    const padY = titleFontSize * 0.3;
+
+    ctx.fillStyle = hexToRgba(overlay.titleBgColor, overlay.titleBgOpacity);
+    ctx.beginPath();
+    ctx.roundRect(
+      canvasWidth / 2 - titleW / 2 - padX,
+      titleY - titleFontSize / 2 - padY,
+      titleW + padX * 2,
+      titleFontSize + padY * 2,
+      10,
+    );
+    ctx.fill();
+    ctx.fillStyle = overlay.titleColor;
+    ctx.fillText(overlay.titleText, canvasWidth / 2, titleY);
+    ctx.restore();
+  }
+
+  if (!text.trim()) {
     return;
   }
 
@@ -335,9 +442,17 @@ export function generateStyledAss(
   videoWidth: number = 1920,
   videoHeight: number = 1080,
   title: string = 'ZH-VN Subtitle Studio',
+  options?: {
+    trimStartMs?: number;
+    trimEndMs?: number | null;
+    overlay?: OverlayConfig;
+  },
 ): string {
   const safeW = Math.max(320, Math.round(videoWidth));
   const safeH = Math.max(240, Math.round(videoHeight));
+  const trimStart = Math.max(0, options?.trimStartMs ?? 0);
+  const trimEnd = options?.trimEndMs ?? null;
+
   const fontSize = Math.max(14, Math.round(safeH * style.fontSizeRatio));
   const outline = style.backgroundEnabled
     ? Math.max(4, Math.round(fontSize * 0.28))
@@ -360,6 +475,18 @@ export function generateStyledAss(
   const posX = Math.round(safeW * clamp(style.positionX, 0.05, 0.95));
   const posY = Math.round(safeH * clamp(style.positionY, 0.05, 0.95));
 
+  const styles = [
+    `Style: Default,${style.fontFamily},${fontSize},${primaryColour},&H000000FF,${outlineColour},${backColour},${boldFlag},0,0,0,100,100,0,0,${borderStyle},${outline},${shadow},5,20,20,20,1`,
+  ];
+
+  const overlay = options?.overlay;
+  if (overlay && overlay.titleText.trim().length > 0) {
+    const titleSize = Math.max(14, Math.round(safeH * 0.042));
+    styles.push(
+      `Style: Title,${style.fontFamily},${titleSize},${hexToAssColor(overlay.titleColor, 1)},&H000000FF,${hexToAssColor(overlay.titleBgColor, overlay.titleBgOpacity)},${hexToAssColor(overlay.titleBgColor, overlay.titleBgOpacity)},-1,0,0,0,100,100,0,0,3,${Math.max(4, Math.round(titleSize * 0.25))},0,5,20,20,20,1`,
+    );
+  }
+
   const header = [
     '[Script Info]',
     `Title: ${title}`,
@@ -370,26 +497,42 @@ export function generateStyledAss(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,${style.fontFamily},${fontSize},${primaryColour},&H000000FF,${outlineColour},${backColour},${boldFlag},0,0,0,100,100,0,0,${borderStyle},${outline},${shadow},5,20,20,20,1`,
+    ...styles,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
   ];
 
-  const dialogues = cues.map((cue) => {
-    const start = msToAssTimestamp(cue.startMs);
-    const end = msToAssTimestamp(cue.endMs);
+  const dialogues: string[] = [];
+
+  if (overlay && overlay.titleText.trim().length > 0) {
+    const titleY = Math.round(safeH * clamp(overlay.titleY, 0.04, 0.3));
+    const maxEnd =
+      trimEnd !== null && trimEnd > trimStart
+        ? trimEnd - trimStart
+        : Math.max(...cues.map((c) => c.endMs - trimStart), 3_600_000);
+    dialogues.push(
+      `Dialogue: 1,0:00:00.00,${msToAssTimestamp(maxEnd)},Title,,0,0,0,,{\\an5\\pos(${Math.round(safeW / 2)},${titleY})}${overlay.titleText.replace(/\n/g, '\\N')}`,
+    );
+  }
+
+  for (const cue of cues) {
+    if (trimEnd !== null && cue.startMs >= trimEnd) continue;
+    if (cue.endMs <= trimStart) continue;
+
+    const adjStart = Math.max(0, cue.startMs - trimStart);
+    const adjEnd = Math.max(
+      adjStart + 100,
+      (trimEnd !== null ? Math.min(cue.endMs, trimEnd) : cue.endMs) - trimStart,
+    );
     const raw = cue.vi !== undefined && cue.vi.trim().length > 0 ? cue.vi : cue.zh;
     const escaped = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\\N');
-    return `Dialogue: 0,${start},${end},Default,,0,0,0,,{\\an5\\pos(${posX},${posY})}${escaped}`;
-  });
+    dialogues.push(
+      `Dialogue: 0,${msToAssTimestamp(adjStart)},${msToAssTimestamp(adjEnd)},Default,,0,0,0,,{\\an5\\pos(${posX},${posY})}${escaped}`,
+    );
+  }
 
   return [...header, ...dialogues].join('\n') + '\n';
-}
-
-function makeEven(n: number): number {
-  const rounded = Math.max(2, Math.round(n));
-  return rounded % 2 === 0 ? rounded : rounded - 1;
 }
 
 export function buildFfmpegBurnInArgs(params: {
@@ -397,69 +540,128 @@ export function buildFfmpegBurnInArgs(params: {
   outputName: string;
   assName: string;
   blurBox: BlurBoxConfig;
+  videoEdit: VideoEditConfig;
+  overlay: OverlayConfig;
+  logoName?: string;
   videoWidth: number;
   videoHeight: number;
   fontsDir?: string;
 }): string[] {
-  const { inputName, outputName, assName, blurBox, videoWidth, videoHeight, fontsDir } =
-    params;
+  const {
+    inputName,
+    outputName,
+    assName,
+    blurBox,
+    videoEdit,
+    overlay,
+    logoName,
+    videoWidth,
+    videoHeight,
+    fontsDir,
+  } = params;
 
+  const outDims = resolveOutputDimensions(
+    videoWidth,
+    videoHeight,
+    videoEdit.aspectRatio,
+  );
+  const outW = outDims.width;
+  const outH = outDims.height;
+
+  const args: string[] = [];
+
+  if (videoEdit.trimStartMs > 0) {
+    args.push('-ss', (videoEdit.trimStartMs / 1000).toFixed(3));
+  }
+  if (videoEdit.trimEndMs !== null && videoEdit.trimEndMs > videoEdit.trimStartMs) {
+    args.push('-to', (videoEdit.trimEndMs / 1000).toFixed(3));
+  }
+
+  args.push('-i', inputName);
+  if (logoName) {
+    args.push('-i', logoName);
+  }
+
+  const filterParts: string[] = [];
+  let currentLabel = '0:v';
+
+  // Step 1: Aspect Ratio framing (fit + black pad)
+  if (videoEdit.aspectRatio !== 'original') {
+    filterParts.push(
+      `[${currentLabel}]scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black[framed]`,
+    );
+    currentLabel = 'framed';
+  }
+
+  // Step 2: Cover Box (Gaussian Blur OR Solid Color Box)
+  if (blurBox.enabled) {
+    const bx = Math.max(0, Math.round(blurBox.x * outW));
+    const by = Math.max(0, Math.round(blurBox.y * outH));
+    const bw = makeEven(Math.min(outW - bx, blurBox.width * outW));
+    const bh = makeEven(Math.min(outH - by, blurBox.height * outH));
+
+    if (blurBox.mode === 'solid') {
+      const colorExpr = hexToFfmpegColor(blurBox.solidColor, blurBox.solidOpacity);
+      filterParts.push(
+        `[${currentLabel}]drawbox=x=${bx}:y=${by}:w=${bw}:h=${bh}:color=${colorExpr}:t=fill[covered]`,
+      );
+      currentLabel = 'covered';
+    } else {
+      const radius = Math.max(2, Math.min(30, Math.round(blurBox.blurStrength / 2)));
+      filterParts.push(
+        `[${currentLabel}]split=2[base][tmp]`,
+        `[tmp]crop=${bw}:${bh}:${bx}:${by},boxblur=${radius}:2[blurred]`,
+        `[base][blurred]overlay=${bx}:${by}[covered]`,
+      );
+      currentLabel = 'covered';
+    }
+  }
+
+  // Step 3: Optional Watermark Logo overlay
+  if (logoName) {
+    const logoW = makeEven(Math.max(24, Math.round(outW * overlay.logoScale)));
+    const lx = Math.max(0, Math.round(overlay.logoX * outW - logoW / 2));
+    const ly = Math.max(0, Math.round(overlay.logoY * outH - logoW / 2));
+    const alpha = clamp(overlay.logoOpacity, 0.05, 1).toFixed(2);
+    filterParts.push(
+      `[1:v]scale=${logoW}:-1,format=rgba,colorchannelmixer=aa=${alpha}[logo]`,
+      `[${currentLabel}][logo]overlay=${lx}:${ly}[withlogo]`,
+    );
+    currentLabel = 'withlogo';
+  }
+
+  // Step 4: Burn-in styled .ass subtitles (includes pinned title)
   const subtitlesFilter = fontsDir
     ? `subtitles=${assName}:fontsdir=${fontsDir}`
     : `subtitles=${assName}`;
+  filterParts.push(`[${currentLabel}]${subtitlesFilter}[vout]`);
 
-  if (!blurBox.enabled) {
-    return [
-      '-i',
-      inputName,
-      '-vf',
-      subtitlesFilter,
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '22',
-      '-c:a',
-      'copy',
-      '-movflags',
-      '+faststart',
-      outputName,
-    ];
+  args.push('-filter_complex', filterParts.join(';'), '-map', '[vout]');
+
+  // Audio handling: mute or adjust volume
+  if (videoEdit.muted) {
+    args.push('-an');
+  } else {
+    args.push('-map', '0:a?');
+    if (Math.abs(videoEdit.volume - 1) > 0.01) {
+      args.push('-af', `volume=${clamp(videoEdit.volume, 0, 2).toFixed(2)}`);
+      args.push('-c:a', 'aac', '-b:a', '128k');
+    } else {
+      args.push('-c:a', 'copy');
+    }
   }
 
-  const bx = Math.max(0, Math.round(blurBox.x * videoWidth));
-  const by = Math.max(0, Math.round(blurBox.y * videoHeight));
-  const bw = makeEven(Math.min(videoWidth - bx, blurBox.width * videoWidth));
-  const bh = makeEven(Math.min(videoHeight - by, blurBox.height * videoHeight));
-  const radius = Math.max(2, Math.min(30, Math.round(blurBox.blurStrength / 2)));
-
-  const filterComplex = [
-    `[0:v]split=2[base][tmp]`,
-    `[tmp]crop=${bw}:${bh}:${bx}:${by},boxblur=${radius}:2[blurred]`,
-    `[base][blurred]overlay=${bx}:${by}[withblur]`,
-    `[withblur]${subtitlesFilter}[vout]`,
-  ].join(';');
-
-  return [
-    '-i',
-    inputName,
-    '-filter_complex',
-    filterComplex,
-    '-map',
-    '[vout]',
-    '-map',
-    '0:a?',
+  args.push(
     '-c:v',
     'libx264',
     '-preset',
     'veryfast',
     '-crf',
     '22',
-    '-c:a',
-    'copy',
     '-movflags',
     '+faststart',
     outputName,
-  ];
+  );
+
+  return args;
 }

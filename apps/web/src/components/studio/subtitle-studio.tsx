@@ -12,7 +12,7 @@ import {
   AlertTriangle,
   BookOpen,
   Download,
-  FileText,
+  Film,
   KeyRound,
   Layers,
   Play,
@@ -37,7 +37,8 @@ import {
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { apiClient } from '@/lib/api-client';
-import { readByokApiKey, saveByokApiKey } from '@/lib/byok-storage';
+import { extractCompressedAudio } from '@/lib/audio-extractor';
+import { readByokKeys, saveByokKeys, type ByokKeys } from '@/lib/byok-storage';
 import { groupIssuesByCueId, lintSubtitlesClient } from '@/lib/subtitle-linter';
 import {
   TRANSLATION_PRESET_LABELS,
@@ -58,6 +59,7 @@ import { RewriteDialog } from './rewrite-dialog';
 import { SeriesDialog } from './series-dialog';
 import { SubtitleRow } from './subtitle-row';
 import { UploadDialog } from './upload-dialog';
+import { VideoFirstDropzone } from './video-first-dropzone';
 import { VideoStudio } from './video-studio';
 
 type QaFilter = 'all' | 'issues' | 'errors' | 'untranslated';
@@ -80,7 +82,21 @@ export function SubtitleStudio() {
   const [seriesList, setSeriesList] = useState<SeriesItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeProject, setActiveProject] = useState<ProjectDetail | null>(null);
-  const [byokKey, setByokKey] = useState('');
+  const [byokKeys, setByokKeys] = useState<ByokKeys>({
+    geminiApiKey: '',
+    groqApiKey: '',
+  });
+  const [activeTab, setActiveTab] = useState<string>('editor');
+  const [showVideoHome, setShowVideoHome] = useState(false);
+  const [videoFilesByProject, setVideoFilesByProject] = useState<
+    Record<string, File>
+  >({});
+
+  // Video-first ASR pipeline states
+  const [asrProcessing, setAsrProcessing] = useState(false);
+  const [asrProgress, setAsrProgress] = useState(0);
+  const [asrStage, setAsrStage] = useState('');
+  const [asrError, setAsrError] = useState<string | null>(null);
 
   const [loadingList, setLoadingList] = useState(true);
   const [loadingProject, setLoadingProject] = useState(false);
@@ -124,17 +140,17 @@ export function SubtitleStudio() {
     setLoadingList(true);
     setApiError(null);
     try {
-      const storedKey = readByokApiKey();
+      const storedKeys = readByokKeys();
       const [nextProjects, nextSeries] = await Promise.all([
         apiClient.listProjects(),
         apiClient.listSeries(),
       ]);
-      setByokKey(storedKey);
+      setByokKeys(storedKeys);
       setProjects(nextProjects);
       setSeriesList(nextSeries);
       setSelectedId((prev) => prev ?? nextProjects[0]?._id ?? null);
     } catch (err: unknown) {
-      setByokKey(readByokApiKey());
+      setByokKeys(readByokKeys());
       setApiError(
         err instanceof Error
           ? `Không kết nối được Backend API: ${err.message}`
@@ -239,10 +255,94 @@ export function SubtitleStudio() {
     return unsubscribe;
   }, [selectedId, loadProjectDetail]);
 
-  const handleSaveByok = (nextKey: string) => {
-    setByokKey(nextKey);
-    saveByokApiKey(nextKey);
-    setNotice(nextKey ? 'Đã lưu API Key cá nhân trên trình duyệt.' : 'Đã xóa API Key cá nhân.');
+  const handleSaveByok = (nextKeys: ByokKeys) => {
+    setByokKeys(nextKeys);
+    saveByokKeys(nextKeys);
+    const hasAny = Boolean(nextKeys.geminiApiKey || nextKeys.groqApiKey);
+    setNotice(hasAny ? 'Đã lưu API Key cá nhân trên trình duyệt.' : 'Đã xóa API Key cá nhân.');
+  };
+
+  const handleStartVideoPipeline = async (params: {
+    videoFile: File;
+    title?: string;
+    preset: TranslationPresetId;
+    seriesId?: string;
+    autoTranslate: boolean;
+  }) => {
+    setAsrProcessing(true);
+    setAsrError(null);
+    setAsrProgress(5);
+    setAsrStage('Chuẩn bị tách âm thanh từ video cục bộ...');
+    try {
+      const audioFile = await extractCompressedAudio({
+        videoFile: params.videoFile,
+        onProgress: (pct, stage) => {
+          setAsrProgress(Math.round(pct * 0.6));
+          setAsrStage(stage);
+        },
+      });
+
+      setAsrProgress(70);
+      setAsrStage('Đang gửi audio nén nhẹ lên Groq Whisper ASR...');
+      const created = await apiClient.uploadFromAudio(
+        {
+          audioFile,
+          title: params.title,
+          preset: params.preset,
+          seriesId: params.seriesId,
+        },
+        byokKeys.groqApiKey,
+      );
+
+      setVideoFilesByProject((prev) => ({
+        ...prev,
+        [created._id]: params.videoFile,
+      }));
+      setProjects((prev) => [created, ...prev]);
+      setSelectedId(created._id);
+      setActiveProject(created);
+      setShowVideoHome(false);
+      setActiveTab('studio');
+
+      if (params.autoTranslate) {
+        setAsrProgress(90);
+        setAsrStage('Đang đẩy vào hàng đợi dịch ngữ cảnh Gemini...');
+        try {
+          const res = await apiClient.startTranslation(
+            created._id,
+            created.preset,
+            byokKeys.geminiApiKey,
+          );
+          setLiveProgress({
+            percent: 0,
+            completedChunks: 0,
+            totalChunks: res.totalChunks,
+            status: 'queued',
+          });
+          setNotice(
+            `Đã tạo sub gốc (${created.cues.length} dòng) và xếp hàng dịch tự động.`,
+          );
+        } catch (transErr: unknown) {
+          setNotice(
+            `Đã tạo sub gốc (${created.cues.length} dòng). Chưa tự dịch được: ${transErr instanceof Error ? transErr.message : 'thiếu Gemini key'}`,
+          );
+        }
+      } else {
+        setNotice(
+          `Đã tách sub gốc (${created.cues.length} dòng). Hãy duyệt Từ điển trước khi bấm Dịch AI.`,
+        );
+      }
+
+      setAsrProgress(100);
+      setAsrStage('');
+    } catch (err: unknown) {
+      setAsrError(
+        err instanceof Error ? err.message : 'Xử lý Video-first thất bại.',
+      );
+      setAsrStage('');
+    } finally {
+      setAsrProcessing(false);
+    }
   };
 
   const handleUpload = async (params: {
@@ -254,6 +354,8 @@ export function SubtitleStudio() {
     const created = await apiClient.uploadProject(params);
     setProjects((prev) => [created, ...prev]);
     setSelectedId(created._id);
+    setShowVideoHome(false);
+    setActiveTab('editor');
     setNotice(`Đã tải "${created.title}" (${created.cues.length} dòng, bảng mã: ${created.encoding}).`);
   };
 
@@ -366,7 +468,7 @@ export function SubtitleStudio() {
       const result = await apiClient.extractGlossary(
         activeProject._id,
         activeProject.preset,
-        byokKey,
+        byokKeys.geminiApiKey,
       );
       setActiveProject((prev) =>
         prev ? { ...prev, glossary: result.glossary } : prev,
@@ -408,7 +510,7 @@ export function SubtitleStudio() {
       const res = await apiClient.startTranslation(
         activeProject._id,
         activeProject.preset,
-        byokKey,
+        byokKeys.geminiApiKey,
       );
       setLiveProgress({
         percent: 0,
@@ -430,7 +532,11 @@ export function SubtitleStudio() {
   const handleBatchQueue = async (projectIds: string[]) => {
     setApiError(null);
     try {
-      const res = await apiClient.batchTranslate(projectIds, undefined, byokKey);
+      const res = await apiClient.batchTranslate(
+        projectIds,
+        undefined,
+        byokKeys.geminiApiKey,
+      );
       setNotice(`Đã xếp hàng dịch nối tiếp ${res.queuedCount} tập phim.`);
       await loadWorkspace();
     } catch (err: unknown) {
@@ -452,7 +558,7 @@ export function SubtitleStudio() {
           activeProject._id,
           cue.id,
           activeProject.preset,
-          byokKey,
+          byokKeys.geminiApiKey,
         );
         setRewriteOptions(res.options);
       } catch (err: unknown) {
@@ -463,7 +569,7 @@ export function SubtitleStudio() {
         setRewriteLoading(false);
       }
     },
-    [activeProject, byokKey],
+    [activeProject, byokKeys.geminiApiKey],
   );
 
   // Instant client-side QA linter with O(1) lookup Map
@@ -546,16 +652,28 @@ export function SubtitleStudio() {
             Dịch hàng loạt
           </Button>
           <Button
-            variant={byokKey ? 'secondary' : 'outline'}
+            variant={
+              byokKeys.geminiApiKey || byokKeys.groqApiKey ? 'secondary' : 'outline'
+            }
             size="sm"
             onClick={() => setByokOpen(true)}
           >
             <KeyRound className="size-3.5" />
-            {byokKey ? 'BYOK: Đã gắn' : 'BYOK API Key'}
+            {byokKeys.geminiApiKey || byokKeys.groqApiKey
+              ? 'BYOK: Đã gắn'
+              : 'BYOK API Key'}
           </Button>
-          <Button size="sm" onClick={() => setUploadOpen(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setUploadOpen(true)}
+          >
             <UploadCloud className="size-3.5" />
             Tải sub (.srt/.ass)
+          </Button>
+          <Button size="sm" onClick={() => setShowVideoHome(true)}>
+            <Film className="size-3.5" />
+            Video mới (ASR)
           </Button>
         </div>
       </header>
@@ -602,7 +720,10 @@ export function SubtitleStudio() {
                   >
                     <button
                       type="button"
-                      onClick={() => setSelectedId(project._id)}
+                      onClick={() => {
+                        setShowVideoHome(false);
+                        setSelectedId(project._id);
+                      }}
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="truncate text-sm font-medium">
@@ -661,26 +782,24 @@ export function SubtitleStudio() {
             </div>
           ) : null}
 
-          {!activeProject ? (
-            <Card className="mx-auto mt-10 max-w-md text-center">
-              <CardContent className="space-y-4 py-10">
-                <FileText className="mx-auto size-10 text-muted-foreground" />
-                <div className="space-y-1">
-                  <h2 className="text-base font-semibold">
-                    {loadingProject
-                      ? 'Đang mở dự án...'
-                      : 'Sẵn sàng biên dịch tập phim đầu tiên'}
-                  </h2>
-                  <p className="text-xs text-muted-foreground">
-                    Tải lên file .srt hoặc .ass tiếng Trung (GBK, GB2312, Big5, UTF-8) để quét Glossary, dịch trượt ngữ cảnh và kiểm lỗi QA.
-                  </p>
-                </div>
-                <Button onClick={() => setUploadOpen(true)}>
-                  <UploadCloud className="size-4" />
-                  Tải lên file phụ đề
-                </Button>
-              </CardContent>
-            </Card>
+          {showVideoHome || !activeProject ? (
+            loadingProject && !showVideoHome ? (
+              <Card className="mx-auto mt-10 max-w-md text-center">
+                <CardContent className="py-10 text-sm text-muted-foreground">
+                  Đang mở dự án...
+                </CardContent>
+              </Card>
+            ) : (
+              <VideoFirstDropzone
+                seriesList={seriesList}
+                processing={asrProcessing}
+                progress={asrProgress}
+                stage={asrStage}
+                error={asrError}
+                onStartVideoPipeline={handleStartVideoPipeline}
+                onOpenSrtUpload={() => setUploadOpen(true)}
+              />
+            )
           ) : (
             <div className="space-y-4">
               {/* Project Action Bar */}
@@ -810,13 +929,13 @@ export function SubtitleStudio() {
               ) : null}
 
               {/* Workspace Tabs */}
-              <Tabs defaultValue="editor">
+              <Tabs value={activeTab} onValueChange={setActiveTab}>
                 <TabsList>
-                  <TabsTrigger value="editor">
-                    Biên tập song song ({activeProject.cues.length})
-                  </TabsTrigger>
                   <TabsTrigger value="studio">
                     Studio Video (CapCut)
+                  </TabsTrigger>
+                  <TabsTrigger value="editor">
+                    Biên tập song song ({activeProject.cues.length})
                   </TabsTrigger>
                   <TabsTrigger value="glossary">
                     Từ điển & Xưng hô ({activeProject.glossary.length})
@@ -889,6 +1008,13 @@ export function SubtitleStudio() {
                   <VideoStudio
                     projectTitle={activeProject.title}
                     cues={activeProject.cues}
+                    externalVideoFile={videoFilesByProject[activeProject._id] ?? null}
+                    onSelectLocalVideo={(file) => {
+                      setVideoFilesByProject((prev) => ({
+                        ...prev,
+                        [activeProject._id]: file,
+                      }));
+                    }}
                     onReplaceCues={handleReplaceCues}
                   />
                 </TabsContent>
@@ -912,10 +1038,10 @@ export function SubtitleStudio() {
 
       {/* Dialogs */}
       <ByokDialog
-        key={`byok-${byokOpen}-${byokKey}`}
+        key={`byok-${byokOpen}-${byokKeys.geminiApiKey}-${byokKeys.groqApiKey}`}
         open={byokOpen}
         onOpenChange={setByokOpen}
-        apiKey={byokKey}
+        keys={byokKeys}
         onSave={handleSaveByok}
       />
       <UploadDialog

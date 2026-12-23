@@ -12,25 +12,30 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import type { ByokKeys } from '@/lib/byok-storage';
 
 interface ByokDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  apiKey: string;
-  onSave: (nextKey: string) => void;
+  keys: ByokKeys;
+  onSave: (nextKeys: ByokKeys) => void;
 }
 
 export function ByokDialog({
   open,
   onOpenChange,
-  apiKey,
+  keys,
   onSave,
 }: ByokDialogProps) {
-  const [draft, setDraft] = useState(apiKey);
+  const [geminiDraft, setGeminiDraft] = useState(keys.geminiApiKey);
+  const [groqDraft, setGroqDraft] = useState(keys.groqApiKey);
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    onSave(draft.trim());
+    onSave({
+      geminiApiKey: geminiDraft.trim(),
+      groqApiKey: groqDraft.trim(),
+    });
     onOpenChange(false);
   };
 
@@ -43,31 +48,53 @@ export function ByokDialog({
             Cấu hình API Key cá nhân (BYOK)
           </DialogTitle>
           <DialogDescription>
-            Khóa Gemini API chỉ lưu trên trình duyệt của bạn (`localStorage`) và gửi qua header{' '}
-            <code>x-gemini-api-key</code> khi gọi AI. Backend không lưu khóa vào cơ sở dữ liệu.
+            Khóa chỉ lưu cục bộ trên trình duyệt (`localStorage`) và gửi qua header{' '}
+            <code>x-gemini-api-key</code> / <code>x-groq-api-key</code>. Backend không lưu khóa vào MongoDB hay Redis.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-2">
-            <label htmlFor="byok-key-input" className="text-xs font-medium text-muted-foreground">
-              Google AI Studio API Key
+          <div className="space-y-1.5">
+            <label
+              htmlFor="byok-gemini-input"
+              className="text-xs font-medium text-muted-foreground"
+            >
+              Google AI Studio API Key (Dịch, Glossary, Rewrite)
             </label>
             <Input
-              id="byok-key-input"
+              id="byok-gemini-input"
               type="password"
               autoComplete="off"
               placeholder="AIza..."
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              value={geminiDraft}
+              onChange={(e) => setGeminiDraft(e.target.value)}
             />
           </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="byok-groq-input"
+              className="text-xs font-medium text-muted-foreground"
+            >
+              Groq API Key (Whisper ASR tách sub từ video)
+            </label>
+            <Input
+              id="byok-groq-input"
+              type="password"
+              autoComplete="off"
+              placeholder="gsk_..."
+              value={groqDraft}
+              onChange={(e) => setGroqDraft(e.target.value)}
+            />
+          </div>
+
           <DialogFooter className="gap-2 sm:justify-between">
             <Button
               type="button"
               variant="ghost"
               onClick={() => {
-                setDraft('');
-                onSave('');
+                setGeminiDraft('');
+                setGroqDraft('');
+                onSave({ geminiApiKey: '', groqApiKey: '' });
                 onOpenChange(false);
               }}
             >

@@ -15,11 +15,14 @@ export const API_BASE_URL =
 async function requestJson<T>(
   path: string,
   init: RequestInit = {},
-  byokApiKey?: string,
+  keys?: { geminiApiKey?: string; groqApiKey?: string },
 ): Promise<T> {
   const headers = new Headers(init.headers);
-  if (byokApiKey?.trim()) {
-    headers.set('x-gemini-api-key', byokApiKey.trim());
+  if (keys?.geminiApiKey?.trim()) {
+    headers.set('x-gemini-api-key', keys.geminiApiKey.trim());
+  }
+  if (keys?.groqApiKey?.trim()) {
+    headers.set('x-groq-api-key', keys.groqApiKey.trim());
   }
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -110,6 +113,35 @@ export const apiClient = {
     });
   },
 
+  uploadFromAudio(
+    params: {
+      audioFile: File;
+      title?: string;
+      preset: TranslationPresetId;
+      seriesId?: string;
+    },
+    groqApiKey?: string,
+  ): Promise<ProjectDetail> {
+    const formData = new FormData();
+    formData.append('audio', params.audioFile);
+    if (params.title?.trim()) {
+      formData.append('title', params.title.trim());
+    }
+    formData.append('preset', params.preset);
+    if (params.seriesId) {
+      formData.append('seriesId', params.seriesId);
+    }
+
+    return requestJson<ProjectDetail>(
+      '/projects/from-audio',
+      {
+        method: 'POST',
+        body: formData,
+      },
+      { groqApiKey },
+    );
+  },
+
   updateProjectMeta(
     id: string,
     payload: Partial<{
@@ -187,7 +219,7 @@ export const apiClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ preset, maxEntries: 30 }),
       },
-      byokApiKey,
+      { geminiApiKey: byokApiKey },
     );
   },
 
@@ -203,7 +235,7 @@ export const apiClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ preset }),
       },
-      byokApiKey,
+      { geminiApiKey: byokApiKey },
     );
   },
 
@@ -219,7 +251,7 @@ export const apiClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectIds, preset }),
       },
-      byokApiKey,
+      { geminiApiKey: byokApiKey },
     );
   },
 
@@ -236,7 +268,7 @@ export const apiClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ preset }),
       },
-      byokApiKey,
+      { geminiApiKey: byokApiKey },
     );
   },
 

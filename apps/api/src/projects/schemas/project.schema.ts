@@ -115,8 +115,8 @@ export class Project {
   @Prop({ required: true })
   originalFilename!: string;
 
-  @Prop({ type: String, required: true, enum: ['srt', 'ass'] })
-  sourceFormat!: 'srt' | 'ass';
+  @Prop({ type: String, required: true, enum: ['srt', 'ass', 'asr'] })
+  sourceFormat!: 'srt' | 'ass' | 'asr';
 
   @Prop({ required: true, default: 'utf-8' })
   encoding!: string;
