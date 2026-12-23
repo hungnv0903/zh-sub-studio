@@ -4,6 +4,10 @@ import Groq, { toFile } from 'groq-sdk';
 import { withExponentialBackoff } from '../subtitles/retry';
 import type { SubtitleCue } from '../subtitles/subtitle.types';
 import { normalizeWhisperSegments, type WhisperSegment } from './asr-normalizer';
+import {
+  GEMINI_ASR_MODEL,
+  transcribeWithGeminiAudio,
+} from './gemini-asr-fallback';
 
 export const DEFAULT_GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
 export const GROQ_CLIENT_FACTORY = Symbol('GROQ_CLIENT_FACTORY');
@@ -50,13 +54,14 @@ export interface TranscribeAudioInput {
   language?: string;
   model?: string;
   apiKey?: string;
+  geminiApiKey?: string;
   maxRetries?: number;
   retryBaseDelayMs?: number;
 }
 
 export interface TranscribeAudioResult {
   cues: SubtitleCue[];
-  provider: 'groq';
+  provider: 'groq' | 'gemini';
   model: string;
 }
 
@@ -140,46 +145,78 @@ export class AsrService {
   async transcribeAudio(input: TranscribeAudioInput): Promise<TranscribeAudioResult> {
     this.validateAudioOnly(input);
 
-    const apiKey = this.resolveGroqApiKey(input.apiKey);
-    const model =
-      input.model?.trim() ||
-      this.configService.get<string>('GROQ_WHISPER_MODEL')?.trim() ||
-      DEFAULT_GROQ_WHISPER_MODEL;
+    const groqKey =
+      input.apiKey?.trim() ||
+      this.configService.get<string>('GROQ_API_KEY')?.trim();
+    const geminiKey =
+      input.geminiApiKey?.trim() ||
+      this.configService.get<string>('GEMINI_API_KEY')?.trim();
 
-    const client = this.clientFactory(apiKey);
-    const uploadableFile = await toFile(input.buffer, input.filename, {
-      type: input.mimeType || 'audio/mpeg',
-    });
+    if (groqKey) {
+      const model =
+        input.model?.trim() ||
+        this.configService.get<string>('GROQ_WHISPER_MODEL')?.trim() ||
+        DEFAULT_GROQ_WHISPER_MODEL;
 
-    const response = await withExponentialBackoff(
-      () =>
-        client.audio.transcriptions.create({
-          file: uploadableFile,
+      try {
+        const client = this.clientFactory(groqKey);
+        const uploadableFile = await toFile(input.buffer, input.filename, {
+          type: input.mimeType || 'audio/mpeg',
+        });
+
+        const response = await withExponentialBackoff(
+          () =>
+            client.audio.transcriptions.create({
+              file: uploadableFile,
+              model,
+              language: input.language ?? 'zh',
+              response_format: 'verbose_json',
+            }),
+          {
+            maxRetries: input.maxRetries ?? 2,
+            baseDelayMs: input.retryBaseDelayMs ?? 10_000,
+          },
+        );
+
+        const cues = normalizeWhisperSegments(response.segments ?? []);
+        if (cues.length === 0 && response.text?.trim()) {
+          return {
+            cues: normalizeWhisperSegments([
+              { start: 0, end: 5, text: response.text.trim() },
+            ]),
+            provider: 'groq',
+            model,
+          };
+        }
+
+        return {
+          cues,
+          provider: 'groq',
           model,
-          language: input.language ?? 'zh',
-          response_format: 'verbose_json',
-        }),
-      {
-        maxRetries: input.maxRetries ?? 2,
-        baseDelayMs: input.retryBaseDelayMs ?? 10_000,
-      },
-    );
+        };
+      } catch (groqError: unknown) {
+        if (!geminiKey) {
+          throw groqError;
+        }
+      }
+    }
 
-    const cues = normalizeWhisperSegments(response.segments ?? []);
-    if (cues.length === 0 && response.text?.trim()) {
+    if (geminiKey) {
+      const cues = await transcribeWithGeminiAudio({
+        apiKey: geminiKey,
+        buffer: input.buffer,
+        mimeType: input.mimeType || 'audio/mpeg',
+        languageCode: input.language === 'zh' ? 'zh-CN' : input.language,
+      });
       return {
-        cues: normalizeWhisperSegments([
-          { start: 0, end: 5, text: response.text.trim() },
-        ]),
-        provider: 'groq',
-        model,
+        cues,
+        provider: 'gemini',
+        model: GEMINI_ASR_MODEL,
       };
     }
 
-    return {
-      cues,
-      provider: 'groq',
-      model,
-    };
+    throw new Error(
+      'Missing Groq API key for ASR. Provide x-groq-api-key or set GROQ_API_KEY (or Gemini key for fallback).',
+    );
   }
 }

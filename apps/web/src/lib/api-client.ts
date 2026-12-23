@@ -121,6 +121,7 @@ export const apiClient = {
       seriesId?: string;
     },
     groqApiKey?: string,
+    geminiApiKey?: string,
   ): Promise<ProjectDetail> {
     const formData = new FormData();
     formData.append('audio', params.audioFile);
@@ -138,7 +139,7 @@ export const apiClient = {
         method: 'POST',
         body: formData,
       },
-      { groqApiKey },
+      { groqApiKey, geminiApiKey },
     );
   },
 
@@ -295,6 +296,23 @@ export const apiClient = {
       },
       { geminiApiKey },
     );
+  },
+
+  async synthesizeDubbing(payload: {
+    text: string;
+    voice: string;
+    ratePercent?: number;
+  }): Promise<Blob> {
+    const response = await fetch(`${API_BASE_URL}/dubbing/synthesize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      throw new Error(`TTS HTTP ${response.status}`);
+    }
+    return response.blob();
   },
 
   getExportUrl(projectId: string, format: 'srt' | 'ass'): string {

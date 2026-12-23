@@ -24,6 +24,10 @@ import {
   type SubtitleStyle,
   type VideoEditConfig,
 } from '@/lib/subtitle-style';
+import {
+  exportVideoWithWebCodecs,
+  isWebCodecsSupported,
+} from '@/lib/webcodecs-exporter';
 import type { SubtitleCue } from '@/lib/types';
 
 interface VideoBurnInDialogProps {
@@ -59,6 +63,7 @@ export function VideoBurnInDialog({
 }: VideoBurnInDialogProps) {
   const ffmpegRef = useRef<FFmpeg | null>(null);
   const [fontFile, setFontFile] = useState<File | null>(null);
+  const [engine, setEngine] = useState<'ffmpeg' | 'webcodecs'>('ffmpeg');
   const [running, setRunning] = useState(false);
   const [stage, setStage] = useState('');
   const [progress, setProgress] = useState(0);
@@ -89,6 +94,37 @@ export function VideoBurnInDialog({
     setRunning(true);
     setError(null);
     setProgress(5);
+
+    if (engine === 'webcodecs') {
+      try {
+        const blob = await exportVideoWithWebCodecs({
+          videoFile,
+          logoFile,
+          cues,
+          style,
+          blurBox,
+          videoEdit,
+          overlay,
+          onProgress: (pct, msg) => {
+            setProgress(pct);
+            setStage(msg);
+          },
+        });
+        if (outputUrl) URL.revokeObjectURL(outputUrl);
+        setOutputUrl(URL.createObjectURL(blob));
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? `WebCodecs thất bại: ${err.message}`
+            : 'Xuất video WebCodecs thất bại.',
+        );
+        setStage('');
+      } finally {
+        setRunning(false);
+      }
+      return;
+    }
+
     setStage('Đang khởi tạo ffmpeg.wasm trên trình duyệt...');
 
     try {
@@ -229,8 +265,32 @@ export function VideoBurnInDialog({
           </div>
 
           <div className="space-y-1.5">
+            <span className="font-medium text-muted-foreground">Bộ máy xuất MP4</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={engine === 'ffmpeg' ? 'default' : 'outline'}
+                disabled={running}
+                onClick={() => setEngine('ffmpeg')}
+              >
+                ffmpeg.wasm (Hình + Tiếng)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={engine === 'webcodecs' ? 'default' : 'outline'}
+                disabled={running || !isWebCodecsSupported()}
+                onClick={() => setEngine('webcodecs')}
+              >
+                WebCodecs (Nhanh, H.264)
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
             <label htmlFor="burn-font-input" className="font-medium text-muted-foreground">
-              Font tiếng Việt (.ttf — tùy chọn nhưng khuyến nghị để chuẩn dấu)
+              Font tiếng Việt (.ttf — khuyến nghị cho ffmpeg.wasm)
             </label>
             <Input
               id="burn-font-input"

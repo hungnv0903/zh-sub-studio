@@ -123,6 +123,7 @@ export class ProjectsService {
     file: Express.Multer.File,
     dto: UploadProjectDto,
     groqApiKey?: string,
+    geminiApiKey?: string,
   ): Promise<ProjectDocument> {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BadRequestException('Compressed audio file is required for ASR.');
@@ -135,6 +136,7 @@ export class ProjectsService {
         filename: file.originalname,
         mimeType: file.mimetype || 'audio/mpeg',
         apiKey: groqApiKey,
+        geminiApiKey,
       });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'ASR transcription failed.';

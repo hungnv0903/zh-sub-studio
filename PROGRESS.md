@@ -12,7 +12,7 @@
 | Giai đoạn 3 | Studio Video kiểu CapCut (Giai đoạn A): Video cục bộ, Timeline sóng âm, Blur Box, Style Parity, 8 Preset, `ffmpeg.wasm` | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 4 (Slice 4A–4C) | Chuyển đổi **Video-first**: Groq Whisper ASR, tách audio trình duyệt, Cover Box mặc định 20% đáy (Blur/Solid), 4 công cụ dựng cơ bản | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 5 (Slice 5A–5D) | Fallback OpenRouter `:free`, hiệu ứng `Fade`/`Pop-in`/`Karaoke` + `*từ khóa*` + phím tắt, Hardsub OCR Vision, Docker production | 🟢 Hoàn thành | `2026-12-24` |
-| Giai đoạn 6 (Tùy chọn) | AI Dubbing (Edge-TTS), Fallback ASR `gemini-transcribe-1`, WebCodecs (`mp4-muxer`), Auth/Quota | ⚪ Chưa bắt đầu | — |
+| Giai đoạn 6 (Slice 6A–6D) | Fallback ASR `gemini-transcribe-1` (`v1beta`), AI Dubbing (`msedge-tts`), WebCodecs (`mp4-muxer`), Auth & Quota | 🟢 Hoàn thành | `2026-12-24` |
 
 ---
 
@@ -171,5 +171,29 @@
 - `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
 - `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
 
-#### Hạng mục tùy chọn tiếp theo (Giai đoạn 6)
-- **AI Dubbing (Edge-TTS)** (cần CLI/service TTS riêng), fallback ASR sang **`gemini-transcribe-1` (`v1beta`)** khi thiếu Groq key, tăng tốc xuất video bằng **Canvas + WebCodecs (`mp4-muxer`)**, và xác thực tài khoản / hạn mức Credit.
+#### Giai đoạn 6 — Hoàn thành (Slice 6A–6D)
+- [x] **Slice 6A — Fallback ASR `gemini-transcribe-1` (`v1beta`, `apps/api/src/asr/`):**
+  - `gemini-asr-fallback.ts` + `gemini-asr-fallback.test.ts` (4 tests): cắt chuỗi theo **UTF-8 byte offsets** an toàn cho chữ Hán, gom word-level timestamps thành cue theo dấu câu / khoảng nghỉ > 700ms / độ dài > 24 ký tự.
+  - Tích hợp fallback tự động trong `AsrService` khi thiếu Groq key hoặc Groq gặp lỗi và có Gemini key (`x-gemini-api-key` / `GEMINI_API_KEY`).
+- [x] **Slice 6B — AI Dubbing tiếng Việt miễn phí (`msedge-tts`):**
+  - Backend: `src/dubbing/` (`dubbing.service.ts`, `dubbing.service.test.ts` — 2 tests, `dubbing.controller.ts` `GET /dubbing/voices`, `POST /dubbing/synthesize`, `dubbing.module.ts`) hỗ trợ 2 giọng Việt (`vi-VN-HoaiMyNeural`, `vi-VN-NamMinhNeural`), tự lọc dấu `*highlight*` và chỉnh tốc độ `-50%..+50%`.
+  - Frontend: `src/components/studio/dubbing-dialog.tsx` + nút `Lồng tiếng AI` ngay trên thanh công cụ `VideoStudio`.
+- [x] **Slice 6C — Xuất video tăng tốc phần cứng bằng WebCodecs (`mp4-muxer`, `apps/web`):**
+  - `src/lib/webcodecs-exporter.ts`: dùng `VideoEncoder` (`avc1.640028`) + `mp4-muxer` kết hợp cùng `drawSubtitleOnCanvas`, Cover Box (Blur/Solid), Logo và Trim range.
+  - Bổ sung chọn bộ máy **`ffmpeg.wasm (Hình + Tiếng)`** / **`WebCodecs (Nhanh, H.264)`** trong `video-burn-in-dialog.tsx`.
+- [x] **Slice 6D — Auth & Quota (`apps/api/src/auth/`):**
+  - `schemas/user.schema.ts` (khai báo tường minh `type: String` / `type: Number`), `auth.service.ts` + `auth.service.test.ts` (2 tests — `scryptSync` + HMAC-SHA256 JWT bằng `node:crypto`, zero deps ngoài), `auth.controller.ts` (`POST /auth/register`, `POST /auth/login`, `GET /auth/me`), `auth.module.ts`.
+  - Lưu ý bảo mật: BYOK users luôn không tốn quota; bổ sung `AUTH_SECRET` & `DAILY_FREE_LINE_LIMIT` trong `apps/api/.env.example`.
+
+#### Kết quả kiểm chứng Giai đoạn 6
+- `npm --prefix apps/api test` → **PASS** (13/13 test files, **54/54 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- Smoke-test NestJS + MongoDB + Redis: `GET /health` (**200**), `GET /dubbing/voices` (**200**), `GET /auth/me` không token (**401**)
+- `npm --prefix apps/web run typecheck` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
+- `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
+
+#### Lưu ý nhỏ trước khi đưa lên Production
+- `mp4-muxer@5.2.2` báo deprecated (đã có `Mediabunny` thay thế nếu sau này cần nâng cấp muxer kèm track audio cho WebCodecs).
+- `WebCodecs` hiện xuất luồng H.264 tốc độ cao (không kèm mux audio); dùng `ffmpeg.wasm` khi cần xuất đầy đủ cả hình lẫn tiếng.
+- Đã hoàn tất toàn bộ các giai đoạn trong bản kế hoạch (**Giai đoạn 0 → 6**). Sẵn sàng chạy thử thực tế và tối ưu theo phản hồi của Creator!

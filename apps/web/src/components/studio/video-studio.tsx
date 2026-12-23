@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Film, Move, Pause, Play, ScanText, Video } from 'lucide-react';
+import { Download, Film, Move, Pause, Play, ScanText, Video, Volume2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useEditorStyleStore } from '@/lib/editor-store';
@@ -19,6 +19,7 @@ import {
   updateCueTiming,
 } from '@/lib/subtitle-time';
 import type { SubtitleCue } from '@/lib/types';
+import { DubbingDialog } from './dubbing-dialog';
 import { HardsubOcrDialog } from './hardsub-ocr-dialog';
 import { StylePanel } from './style-panel';
 import { VideoBurnInDialog } from './video-burn-in-dialog';
@@ -76,6 +77,7 @@ export function VideoStudio({
   );
   const [burnOpen, setBurnOpen] = useState(false);
   const [ocrOpen, setOcrOpen] = useState(false);
+  const [dubbingOpen, setDubbingOpen] = useState(false);
 
   const activeVideoFile = externalVideoFile ?? localVideoFile;
 
@@ -372,6 +374,16 @@ export function VideoStudio({
               type="button"
               variant="outline"
               size="sm"
+              onClick={() => setDubbingOpen(true)}
+              disabled={cues.length === 0}
+            >
+              <Volume2 className="size-3.5" />
+              Lồng tiếng AI
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               onClick={handleExportStyledAss}
               disabled={cues.length === 0}
             >
@@ -662,6 +674,13 @@ export function VideoStudio({
             true,
           );
         }}
+      />
+
+      {/* AI Dubbing (Edge-TTS Vietnamese voices) */}
+      <DubbingDialog
+        open={dubbingOpen}
+        onOpenChange={setDubbingOpen}
+        cues={cues}
       />
     </div>
   );

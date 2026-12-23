@@ -292,6 +292,7 @@ export function SubtitleStudio() {
           seriesId: params.seriesId,
         },
         byokKeys.groqApiKey,
+        byokKeys.geminiApiKey,
       );
 
       setVideoFilesByProject((prev) => ({

@@ -66,8 +66,14 @@ export class ProjectsController {
     @UploadedFile() file: Express.Multer.File,
     @Body() dto: UploadProjectDto,
     @Headers('x-groq-api-key') groqApiKey?: string,
+    @Headers('x-gemini-api-key') geminiApiKey?: string,
   ) {
-    return this.projectsService.createFromAudio(file, dto, groqApiKey);
+    return this.projectsService.createFromAudio(
+      file,
+      dto,
+      groqApiKey,
+      geminiApiKey,
+    );
   }
 
   @Post('batch-translate')
