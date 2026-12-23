@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | Giai đoạn 0 | Khởi tạo Monorepo, Rules/Workflow, Agent Skills, Docker, NestJS (`apps/api`) & Next.js + shadcn/ui (`apps/web`) | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 1 | Lõi Backend: `srtParser`, `subtitleLinter`, `chunkPlanner`, `geminiTranslator`, `glossaryExtractor` + Vitest | 🟢 Hoàn thành | `2026-12-24` |
-| Giai đoạn 2 | API, BullMQ Worker, SSE, MongoDB schemas & Web Editor cơ bản (MVP) | ⚪ Chưa bắt đầu | — |
+| Giai đoạn 2 | API (`.ass`, Rewrite, Mongoose, BullMQ Worker, SSE) & Web Editor MVP (shadcn/ui) | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 3 | Studio Video kiểu CapCut (Giai đoạn A): Timeline sóng âm, Blur Box, `ffmpeg.wasm`, OCR/ASR, Edge-TTS | ⚪ Chưa bắt đầu | — |
 | Giai đoạn 4 | CapCut nâng cao (Giai đoạn B): Undo/Redo, hiệu ứng Karaoke/TTS, WebCodecs, Auth/BYOK/Fallback & Production | ⚪ Chưa bắt đầu | — |
 
@@ -80,5 +80,28 @@
 - `npm --prefix apps/api run build` (`nest build`) → **PASS** (0 lỗi)
 - Smoke-test DI boot `GET http://127.0.0.1:4098/health` → **200 OK** (`SubtitlesModule dependencies initialized`)
 
+#### Giai đoạn 2 — Hoàn thành (Slice 2 & Slice 3)
+- [x] **Slice 2 — Backend Pipeline (`apps/api`):**
+  - `src/subtitles/ass-parser.ts` + `ass-parser.test.ts` (3 tests): parse `.ass` (`[Events]` / `Dialogue:`, giữ dấu phẩy trong thoại, auto-detect GBK/Big5/UTF-8, lọc thẻ rác) và xuất `.ass` chuẩn.
+  - `src/subtitles/inline-rewrite.service.ts` + `inline-rewrite.service.test.ts` (2 tests): gợi ý 3 phương án viết lại (`shorter`, `natural`, `sino_vietnamese`) dùng `@google/genai` v3, cách ly timestamp, hỗ trợ BYOK.
+  - Mongoose schemas (`src/series/schemas/series.schema.ts`, `src/projects/schemas/project.schema.ts`) — đã khai báo tường minh `type: String` cho các trường enum/union tương thích `@nestjs/mongoose`.
+  - BullMQ Queue & Worker (`src/projects/translation.processor.ts`), RxJS SSE stream (`src/projects/translation.events.ts`) kèm kho giữ BYOK key tạm thời trong RAM (không lưu API key vào MongoDB hay Redis).
+  - REST Controllers & DTOs (`class-validator`): `SeriesController` (`/series`), `ProjectsController` (`/projects/upload`, `/projects/batch-translate`, `/projects/:id`, `/projects/:id/cues`, `/projects/:id/glossary/extract`, `/projects/:id/translate`, `@Sse(':id/events')`, `/projects/:id/cues/:cueId/rewrite`, `/projects/:id/export?format=srt|ass`).
+  - Đăng ký `MongooseModule.forRootAsync`, `BullModule.forRootAsync`, `SeriesModule`, `ProjectsModule` trong `src/app.module.ts`.
+- [x] **Slice 3 — Frontend MVP Web Editor (`apps/web`, shadcn/ui + Tailwind v4):**
+  - Helpers: `src/lib/types.ts`, `src/lib/subtitle-linter.ts` (QA tức thời + `Map` O(1)), `src/lib/byok-storage.ts` (`localStorage` cục bộ), `src/lib/api-client.ts` (REST + `EventSource` SSE).
+  - Studio components (`src/components/studio/`): `subtitle-studio.tsx`, `subtitle-row.tsx` (`React.memo` + `content-visibility: auto`), `glossary-panel.tsx`, `upload-dialog.tsx`, `byok-dialog.tsx`, `series-dialog.tsx`, `batch-translate-dialog.tsx`, `rewrite-dialog.tsx`.
+  - Hỗ trợ đầy đủ: quản lý dự án & Series/Ma trận xưng hô, Upload `.srt`/`.ass`, BYOK header, Quét & sửa Glossary, dịch đơn/Batch Queue, thanh tiến độ SSE realtime, lọc lỗi QA (`>42 ký tự`, `CPS >20`, `Chồng`, `Sót chữ Hán`), Inline AI Rewrite 3 phương án và xuất `.srt`/`.ass`.
+  - Sửa sạch 4 cảnh báo React 19 ESLint (`react-hooks/set-state-in-effect`) bằng pattern `key` remount dialog và event handler.
+
+#### Kết quả kiểm chứng Giai đoạn 2
+- `npm --prefix apps/api test` → **PASS** (7/7 test files, **34/34 tests**)
+- `npm --prefix apps/api run typecheck` → **PASS** (0 lỗi)
+- `npm --prefix apps/api run build` → **PASS** (0 lỗi)
+- Live smoke-test NestJS + MongoDB + Redis: `GET /health` (**200**), `GET /series` (**200**), `GET /projects` (**200**), `POST /projects/upload` (**201**), `GET /export?format=ass` (**200**), `DELETE /projects/:id` (**200**)
+- `npm --prefix apps/web run typecheck` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo)
+- `npm --prefix apps/web run build` (`next build`) → **PASS** (0 lỗi, `/` prerendered static)
+
 #### Bước tiếp theo đề xuất
-- **Giai đoạn 2 — Slice 2 (Backend Pipeline):** MongoDB/Mongoose schemas (`Project`, `Series`, `TranslationJob`), BullMQ Queue + Worker dịch nền, endpoints upload `.srt`/`.ass`, quét & cập nhật Glossary, stream tiến độ SSE (`@Sse()`), Inline AI Rewrite (3 phương án), export `.srt`/`.ass`.
+- **Giai đoạn 3 — Studio Video kiểu CapCut (Giai đoạn A):** Phát video cục bộ qua `URL.createObjectURL`, timeline sóng âm (`wavesurfer.js` + Regions), kéo thả vị trí phụ đề & Blur Box che sub gốc dùng chung schema style (Preview–Export parity), Preset 1-Click TikTok/Douyin, burn-in `.mp4` qua `ffmpeg.wasm`.

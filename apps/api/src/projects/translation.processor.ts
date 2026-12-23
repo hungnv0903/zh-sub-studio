@@ -1,0 +1,195 @@
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Job } from 'bullmq';
+import { Model } from 'mongoose';
+import { Series, type SeriesDocument } from '../series/schemas/series.schema';
+import { GeminiTranslatorService } from '../subtitles/gemini-translator.service';
+import { lintSubtitles } from '../subtitles/subtitle-linter';
+import type {
+  GlossaryEntry,
+  PronounRule,
+  TranslationPresetId,
+} from '../subtitles/subtitle.types';
+import { Project, type ProjectDocument } from './schemas/project.schema';
+import { TranslationEventsService } from './translation.events';
+
+export const TRANSLATION_QUEUE_NAME = 'translation';
+
+export interface TranslationJobData {
+  projectId: string;
+  preset?: TranslationPresetId;
+  model?: string;
+}
+
+function mergeGlossary(
+  seriesEntries: GlossaryEntry[],
+  projectEntries: GlossaryEntry[],
+): GlossaryEntry[] {
+  const map = new Map<string, GlossaryEntry>();
+  for (const entry of seriesEntries) {
+    map.set(entry.source, entry);
+  }
+  for (const entry of projectEntries) {
+    map.set(entry.source, entry);
+  }
+  return Array.from(map.values());
+}
+
+function mergePronounRules(
+  seriesRules: PronounRule[],
+  projectRules: PronounRule[],
+): PronounRule[] {
+  const map = new Map<string, PronounRule>();
+  for (const rule of seriesRules) {
+    map.set(`${rule.speaker}=>${rule.listener}`, rule);
+  }
+  for (const rule of projectRules) {
+    map.set(`${rule.speaker}=>${rule.listener}`, rule);
+  }
+  return Array.from(map.values());
+}
+
+@Processor(TRANSLATION_QUEUE_NAME, { concurrency: 1 })
+export class TranslationProcessor extends WorkerHost {
+  private readonly logger = new Logger(TranslationProcessor.name);
+
+  constructor(
+    @InjectModel(Project.name)
+    private readonly projectModel: Model<ProjectDocument>,
+    @InjectModel(Series.name)
+    private readonly seriesModel: Model<SeriesDocument>,
+    private readonly translator: GeminiTranslatorService,
+    private readonly eventsService: TranslationEventsService,
+  ) {
+    super();
+  }
+
+  async process(job: Job<TranslationJobData>): Promise<void> {
+    const jobId = job.id ? String(job.id) : '';
+    const { projectId, preset: presetOverride, model } = job.data;
+    const byokApiKey = jobId
+      ? this.eventsService.consumeEphemeralKey(jobId)
+      : undefined;
+
+    const project = await this.projectModel.findById(projectId).exec();
+    if (!project) {
+      this.logger.warn(`Project "${projectId}" no longer exists for job ${jobId}`);
+      return;
+    }
+
+    let seriesGlossary: GlossaryEntry[] = [];
+    let seriesPronouns: PronounRule[] = [];
+    if (project.seriesId) {
+      const series = await this.seriesModel.findById(project.seriesId).exec();
+      if (series) {
+        seriesGlossary = series.glossary;
+        seriesPronouns = series.pronounRules;
+      }
+    }
+
+    const effectivePreset = presetOverride ?? project.preset;
+    const glossary = mergeGlossary(seriesGlossary, project.glossary);
+    const pronounRules = mergePronounRules(seriesPronouns, project.pronounRules);
+
+    await this.projectModel
+      .findByIdAndUpdate(projectId, {
+        $set: {
+          status: 'translating',
+          preset: effectivePreset,
+          completedChunks: 0,
+          errorMessage: undefined,
+        },
+      })
+      .exec();
+
+    this.eventsService.emit({
+      projectId,
+      jobId,
+      status: 'translating',
+      completedChunks: 0,
+      totalChunks: project.totalChunks,
+      percent: 0,
+    });
+
+    try {
+      const result = await this.translator.translateSubtitles(project.cues, {
+        preset: effectivePreset,
+        glossary,
+        pronounRules,
+        model,
+        apiKey: byokApiKey,
+        onChunkProgress: (completed, total) => {
+          const percent = total > 0 ? Math.round((completed / total) * 100) : 100;
+          this.eventsService.emit({
+            projectId,
+            jobId,
+            status: 'translating',
+            completedChunks: completed,
+            totalChunks: total,
+            percent,
+          });
+          void this.projectModel
+            .findByIdAndUpdate(projectId, {
+              $set: {
+                completedChunks: completed,
+                totalChunks: total,
+              },
+            })
+            .exec();
+        },
+      });
+
+      const lintIssues = lintSubtitles(result.cues);
+
+      await this.projectModel
+        .findByIdAndUpdate(projectId, {
+          $set: {
+            status: 'completed',
+            cues: result.cues,
+            lintIssues,
+            missingIds: result.missingIds,
+            completedChunks: result.chunkCount,
+            totalChunks: result.chunkCount,
+            errorMessage: undefined,
+          },
+        })
+        .exec();
+
+      this.eventsService.emit({
+        projectId,
+        jobId,
+        status: 'completed',
+        completedChunks: result.chunkCount,
+        totalChunks: result.chunkCount,
+        percent: 100,
+        missingIds: result.missingIds,
+      });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Translation job failed.';
+      this.logger.error(`Translation failed for project ${projectId}: ${message}`);
+
+      await this.projectModel
+        .findByIdAndUpdate(projectId, {
+          $set: {
+            status: 'failed',
+            errorMessage: message,
+          },
+        })
+        .exec();
+
+      this.eventsService.emit({
+        projectId,
+        jobId,
+        status: 'failed',
+        completedChunks: 0,
+        totalChunks: project.totalChunks,
+        percent: 0,
+        errorMessage: message,
+      });
+
+      throw error;
+    }
+  }
+}

@@ -1,0 +1,106 @@
+export type TranslationPresetId =
+  | 'xianxia_costume'
+  | 'modern_romance'
+  | 'douyin_entertainment'
+  | 'documentary_tech';
+
+export const TRANSLATION_PRESET_LABELS: Record<TranslationPresetId, string> = {
+  xianxia_costume: 'Cổ trang / Tiên hiệp',
+  modern_romance: 'Hiện đại / Ngôn tình',
+  douyin_entertainment: 'Douyin / Giải trí',
+  documentary_tech: 'Tài liệu / Công nghệ',
+};
+
+export type ProjectStatus =
+  | 'draft'
+  | 'queued'
+  | 'translating'
+  | 'completed'
+  | 'failed';
+
+export type LintRuleCode =
+  | 'LINE_TOO_LONG'
+  | 'CPS_TOO_HIGH'
+  | 'TIMESTAMP_OVERLAP'
+  | 'UNTRANSLATED_HANZI';
+
+export interface LintIssue {
+  cueId: number;
+  code: LintRuleCode;
+  severity: 'warning' | 'error';
+  message: string;
+  value?: number;
+  limit?: number;
+}
+
+export interface SubtitleCue {
+  id: number;
+  startTime: string;
+  endTime: string;
+  startMs: number;
+  endMs: number;
+  zh: string;
+  vi?: string;
+}
+
+export interface GlossaryEntry {
+  source: string;
+  target: string;
+  category?: 'character' | 'location' | 'title' | 'term';
+  note?: string;
+}
+
+export interface PronounRule {
+  speaker: string;
+  listener: string;
+  selfPronoun: string;
+  addressPronoun: string;
+}
+
+export interface SeriesItem {
+  _id: string;
+  title: string;
+  preset: TranslationPresetId;
+  glossary: GlossaryEntry[];
+  pronounRules: PronounRule[];
+  updatedAt?: string;
+}
+
+export interface ProjectSummary {
+  _id: string;
+  title: string;
+  seriesId?: string;
+  originalFilename: string;
+  sourceFormat: 'srt' | 'ass';
+  encoding: string;
+  preset: TranslationPresetId;
+  status: ProjectStatus;
+  glossary: GlossaryEntry[];
+  pronounRules: PronounRule[];
+  lintIssues: LintIssue[];
+  missingIds: number[];
+  completedChunks: number;
+  totalChunks: number;
+  errorMessage?: string;
+  updatedAt?: string;
+}
+
+export interface ProjectDetail extends ProjectSummary {
+  cues: SubtitleCue[];
+}
+
+export interface TranslationProgressEvent {
+  projectId: string;
+  jobId?: string;
+  status: ProjectStatus;
+  completedChunks: number;
+  totalChunks: number;
+  percent: number;
+  missingIds?: number[];
+  errorMessage?: string;
+}
+
+export interface RewriteOption {
+  style: 'shorter' | 'natural' | 'sino_vietnamese';
+  text: string;
+}

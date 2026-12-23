@@ -1,0 +1,244 @@
+import type {
+  GlossaryEntry,
+  ProjectDetail,
+  ProjectSummary,
+  PronounRule,
+  RewriteOption,
+  SeriesItem,
+  TranslationPresetId,
+  TranslationProgressEvent,
+} from './types';
+
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, '') || 'http://localhost:4000';
+
+async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  byokApiKey?: string,
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (byokApiKey?.trim()) {
+    headers.set('x-gemini-api-key', byokApiKey.trim());
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers,
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const body = (await response.json()) as { message?: string | string[] };
+      if (Array.isArray(body.message)) {
+        message = body.message.join(', ');
+      } else if (typeof body.message === 'string') {
+        message = body.message;
+      }
+    } catch {
+      // Keep default status message
+    }
+    throw new Error(message);
+  }
+
+  return (await response.json()) as T;
+}
+
+export const apiClient = {
+  listSeries(): Promise<SeriesItem[]> {
+    return requestJson<SeriesItem[]>('/series');
+  },
+
+  createSeries(payload: {
+    title: string;
+    preset: TranslationPresetId;
+    glossary?: GlossaryEntry[];
+    pronounRules?: PronounRule[];
+  }): Promise<SeriesItem> {
+    return requestJson<SeriesItem>('/series', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateSeries(
+    id: string,
+    payload: Partial<{
+      title: string;
+      preset: TranslationPresetId;
+      glossary: GlossaryEntry[];
+      pronounRules: PronounRule[];
+    }>,
+  ): Promise<SeriesItem> {
+    return requestJson<SeriesItem>(`/series/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listProjects(): Promise<ProjectSummary[]> {
+    return requestJson<ProjectSummary[]>('/projects');
+  },
+
+  getProject(id: string): Promise<ProjectDetail> {
+    return requestJson<ProjectDetail>(`/projects/${encodeURIComponent(id)}`);
+  },
+
+  uploadProject(params: {
+    file: File;
+    title?: string;
+    preset: TranslationPresetId;
+    seriesId?: string;
+  }): Promise<ProjectDetail> {
+    const formData = new FormData();
+    formData.append('file', params.file);
+    if (params.title?.trim()) {
+      formData.append('title', params.title.trim());
+    }
+    formData.append('preset', params.preset);
+    if (params.seriesId) {
+      formData.append('seriesId', params.seriesId);
+    }
+
+    return requestJson<ProjectDetail>('/projects/upload', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  updateProjectMeta(
+    id: string,
+    payload: Partial<{
+      title: string;
+      preset: TranslationPresetId;
+      glossary: GlossaryEntry[];
+      pronounRules: PronounRule[];
+    }>,
+  ): Promise<ProjectDetail> {
+    return requestJson<ProjectDetail>(`/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  saveCues(
+    id: string,
+    cues: Array<{ id: number; vi: string }>,
+  ): Promise<ProjectDetail> {
+    return requestJson<ProjectDetail>(
+      `/projects/${encodeURIComponent(id)}/cues`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cues }),
+      },
+    );
+  },
+
+  deleteProject(id: string): Promise<{ deleted: true; id: string }> {
+    return requestJson(`/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  extractGlossary(
+    id: string,
+    preset: TranslationPresetId,
+    byokApiKey?: string,
+  ): Promise<{ glossary: GlossaryEntry[] }> {
+    return requestJson(
+      `/projects/${encodeURIComponent(id)}/glossary/extract`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preset, maxEntries: 30 }),
+      },
+      byokApiKey,
+    );
+  },
+
+  startTranslation(
+    id: string,
+    preset: TranslationPresetId,
+    byokApiKey?: string,
+  ): Promise<{ jobId: string; projectId: string; status: 'queued'; totalChunks: number }> {
+    return requestJson(
+      `/projects/${encodeURIComponent(id)}/translate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preset }),
+      },
+      byokApiKey,
+    );
+  },
+
+  batchTranslate(
+    projectIds: string[],
+    preset: TranslationPresetId | undefined,
+    byokApiKey?: string,
+  ): Promise<{ queuedCount: number }> {
+    return requestJson(
+      '/projects/batch-translate',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectIds, preset }),
+      },
+      byokApiKey,
+    );
+  },
+
+  rewriteCue(
+    projectId: string,
+    cueId: number,
+    preset: TranslationPresetId,
+    byokApiKey?: string,
+  ): Promise<{ cueId: number; options: RewriteOption[] }> {
+    return requestJson(
+      `/projects/${encodeURIComponent(projectId)}/cues/${cueId}/rewrite`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preset }),
+      },
+      byokApiKey,
+    );
+  },
+
+  getExportUrl(projectId: string, format: 'srt' | 'ass'): string {
+    return `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/export?format=${format}`;
+  },
+
+  subscribeProjectEvents(
+    projectId: string,
+    onEvent: (event: TranslationProgressEvent) => void,
+    onError?: () => void,
+  ): () => void {
+    const source = new EventSource(
+      `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/events`,
+    );
+
+    source.onmessage = (messageEvent) => {
+      try {
+        const payload = JSON.parse(messageEvent.data) as TranslationProgressEvent;
+        onEvent(payload);
+      } catch {
+        // Ignore malformed SSE frames
+      }
+    };
+
+    source.onerror = () => {
+      onError?.();
+    };
+
+    return () => {
+      source.close();
+    };
+  },
+};

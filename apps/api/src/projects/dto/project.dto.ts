@@ -1,0 +1,149 @@
+import { Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsMongoId,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { GlossaryEntryDto, PronounRuleDto } from '../../series/dto/series.dto';
+import type { TranslationPresetId } from '../../subtitles/subtitle.types';
+
+const PRESET_IDS: TranslationPresetId[] = [
+  'xianxia_costume',
+  'modern_romance',
+  'douyin_entertainment',
+  'documentary_tech',
+];
+
+export class UploadProjectDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  title?: string;
+
+  @IsOptional()
+  @IsIn(PRESET_IDS)
+  preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsMongoId()
+  seriesId?: string;
+}
+
+export class UpdateProjectMetaDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  title?: string;
+
+  @IsOptional()
+  @IsIn(PRESET_IDS)
+  preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsMongoId()
+  seriesId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => GlossaryEntryDto)
+  glossary?: GlossaryEntryDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PronounRuleDto)
+  pronounRules?: PronounRuleDto[];
+}
+
+export class CueUpdateItemDto {
+  @IsInt()
+  @Min(1)
+  id!: number;
+
+  @IsString()
+  vi!: string;
+
+  @IsOptional()
+  @IsString()
+  startTime?: string;
+
+  @IsOptional()
+  @IsString()
+  endTime?: string;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  startMs?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  endMs?: number;
+}
+
+export class UpdateCuesDto {
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CueUpdateItemDto)
+  cues!: CueUpdateItemDto[];
+}
+
+export class StartTranslationDto {
+  @IsOptional()
+  @IsIn(PRESET_IDS)
+  preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
+
+export class BatchTranslateDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsMongoId({ each: true })
+  projectIds!: string[];
+
+  @IsOptional()
+  @IsIn(PRESET_IDS)
+  preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
+
+export class ExtractGlossaryDto {
+  @IsOptional()
+  @IsIn(PRESET_IDS)
+  preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxEntries?: number;
+
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
+
+export class RewriteCueDto {
+  @IsOptional()
+  @IsIn(PRESET_IDS)
+  preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
