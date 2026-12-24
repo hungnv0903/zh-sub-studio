@@ -30,8 +30,10 @@ export function sliceUtf8Bytes(
 }
 
 const BREAK_PUNCT_REGEX = /[。！？；!?;\n]$/;
-const PAUSE_SPLIT_MS = 700;
-const MAX_CUE_CHARS = 24;
+const COMMA_BREAK_REGEX = /[，、,；;。！？!?]$/;
+const PAUSE_SPLIT_MS = 350;
+const MAX_CUE_CHARS = 16;
+const MAX_DURATION_MS = 4000;
 
 export function groupGeminiWordsIntoCues(
   fullText: string,
@@ -87,7 +89,9 @@ export function groupGeminiWordsIntoCues(
 
     if (
       bufText.length > 0 &&
-      (startMs - bufEndMs > PAUSE_SPLIT_MS || bufText.length + piece.length > MAX_CUE_CHARS)
+      (startMs - bufEndMs > PAUSE_SPLIT_MS ||
+        bufText.length + piece.length > MAX_CUE_CHARS ||
+        endMs - bufStartMs > MAX_DURATION_MS)
     ) {
       flush();
     }
@@ -98,7 +102,12 @@ export function groupGeminiWordsIntoCues(
     bufText += piece;
     bufEndMs = Math.max(bufEndMs, endMs);
 
-    if (BREAK_PUNCT_REGEX.test(piece.trim())) {
+    const trimmedBuf = bufText.trim();
+    if (
+      BREAK_PUNCT_REGEX.test(trimmedBuf) ||
+      (COMMA_BREAK_REGEX.test(trimmedBuf) &&
+        (trimmedBuf.length >= 6 || bufEndMs - bufStartMs >= 1800))
+    ) {
       flush();
     }
   }

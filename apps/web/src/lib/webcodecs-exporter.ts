@@ -19,7 +19,28 @@ export function isWebCodecsSupported(): boolean {
   );
 }
 
+export function resolveTargetBitrate(
+  width: number,
+  height: number,
+  fps: number = 30,
+  quality: 'high' | 'balanced' = 'high',
+): number {
+  const pixels = width * height;
+  let baseBitrate = 3_500_000;
+  if (pixels >= 1_800_000) {
+    baseBitrate = 9_000_000; // 1080p / 1080x1920 crisp creator quality
+  } else if (pixels >= 850_000) {
+    baseBitrate = 5_500_000; // 720p / 720x1280
+  }
+  const fpsFactor = fps > 30 ? Math.min(1.5, fps / 30) : 1;
+  const qualityFactor = quality === 'balanced' ? 0.72 : 1;
+  return Math.min(16_000_000, Math.round(baseBitrate * fpsFactor * qualityFactor));
+}
+
 async function seekVideo(video: HTMLVideoElement, timeSec: number): Promise<void> {
+  if (Math.abs(video.currentTime - timeSec) < 0.001) {
+    return;
+  }
   return new Promise((resolve, reject) => {
     const onSeeked = () => {
       cleanup();
@@ -63,6 +84,7 @@ export async function exportVideoWithWebCodecs(params: {
   videoEdit: VideoEditConfig;
   overlay: OverlayConfig;
   fps?: number;
+  quality?: 'high' | 'balanced';
   onProgress?: (percent: number, stage: string) => void;
 }): Promise<Blob> {
   if (!isWebCodecsSupported()) {
@@ -92,8 +114,8 @@ export async function exportVideoWithWebCodecs(params: {
       video.videoHeight || 720,
       params.videoEdit.aspectRatio,
     );
-    const width = outDims.width;
-    const height = outDims.height;
+    const width = outDims.width % 2 === 0 ? outDims.width : outDims.width + 1;
+    const height = outDims.height % 2 === 0 ? outDims.height : outDims.height + 1;
 
     const startSec = Math.max(0, params.videoEdit.trimStartMs / 1000);
     const endSec = Math.min(
@@ -128,20 +150,98 @@ export async function exportVideoWithWebCodecs(params: {
       fastStart: 'in-memory',
     });
 
+    const frameDurationUs = Math.round(1_000_000 / fps);
+    let encoderError: Error | null = null;
     const encoder = new VideoEncoder({
-      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      output: (chunk, meta) => {
+        try {
+          const data = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(data);
+          const safeDuration =
+            typeof chunk.duration === 'number' &&
+            Number.isFinite(chunk.duration) &&
+            chunk.duration >= 0
+              ? chunk.duration
+              : frameDurationUs;
+          const safeTimestamp =
+            typeof chunk.timestamp === 'number' &&
+            Number.isFinite(chunk.timestamp) &&
+            chunk.timestamp >= 0
+              ? chunk.timestamp
+              : 0;
+
+          if (meta?.decoderConfig) {
+            muxer.addVideoChunkRaw(
+              data,
+              chunk.type,
+              safeTimestamp,
+              safeDuration,
+              {
+                ...meta,
+                decoderConfig: {
+                  ...meta.decoderConfig,
+                  colorSpace: meta.decoderConfig.colorSpace ?? {
+                    primaries: 'bt709',
+                    transfer: 'bt709',
+                    matrix: 'bt709',
+                    fullRange: false,
+                  },
+                },
+              },
+            );
+          } else {
+            muxer.addVideoChunkRaw(data, chunk.type, safeTimestamp, safeDuration);
+          }
+        } catch (err: unknown) {
+          encoderError =
+            err instanceof Error ? err : new Error('Muxer failed to add chunk.');
+        }
+      },
       error: (err) => {
-        throw err;
+        encoderError =
+          err instanceof Error ? err : new Error('VideoEncoder error.');
       },
     });
 
-    encoder.configure({
-      codec: 'avc1.640028',
+    const targetBitrate = resolveTargetBitrate(
       width,
       height,
-      bitrate: 3_500_000,
-      framerate: fps,
-    });
+      fps,
+      params.quality ?? 'high',
+    );
+    const candidateCodecs = [
+      'avc1.640028',
+      'avc1.4d0028',
+      'avc1.420028',
+      'avc1.42E01F',
+    ];
+    let chosenConfig: VideoEncoderConfig | null = null;
+    for (const codec of candidateCodecs) {
+      const candidate: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate: targetBitrate,
+        framerate: fps,
+      };
+      try {
+        const support = await VideoEncoder.isConfigSupported(candidate);
+        if (support.supported) {
+          chosenConfig = support.config ?? candidate;
+          break;
+        }
+      } catch {
+        // Try next profile
+      }
+    }
+
+    if (!chosenConfig) {
+      throw new Error(
+        `Trình duyệt không hỗ trợ mã hóa H.264 cho độ phân giải ${width}×${height}. Hãy dùng chế độ ffmpeg.wasm.`,
+      );
+    }
+
+    encoder.configure(chosenConfig);
 
     const srcRatio = (video.videoWidth || width) / (video.videoHeight || height);
     const dstRatio = width / height;
@@ -231,9 +331,14 @@ export async function exportVideoWithWebCodecs(params: {
 
       const videoFrame = new VideoFrame(canvas, {
         timestamp: Math.round((frameIdx * 1_000_000) / fps),
+        duration: frameDurationUs,
       });
       encoder.encode(videoFrame, { keyFrame: frameIdx % (fps * 2) === 0 });
       videoFrame.close();
+
+      if (encoderError) {
+        throw encoderError;
+      }
 
       if (frameIdx % 5 === 0 || frameIdx === totalFrames - 1) {
         const pct = Math.min(98, Math.round(((frameIdx + 1) / totalFrames) * 95) + 5);
@@ -245,6 +350,9 @@ export async function exportVideoWithWebCodecs(params: {
     }
 
     await encoder.flush();
+    if (encoderError) {
+      throw encoderError;
+    }
     encoder.close();
     muxer.finalize();
 

@@ -142,7 +142,7 @@ export interface BuildAssOptions {
 }
 
 export function buildAss(cues: SubtitleCue[], options: BuildAssOptions = {}): string {
-  const title = options.title ?? 'ZH-VN Subtitle Studio';
+  const title = options.title ?? 'BuSub';
   const fontName = options.fontName ?? 'Arial';
   const fontSize = options.fontSize ?? 54;
 

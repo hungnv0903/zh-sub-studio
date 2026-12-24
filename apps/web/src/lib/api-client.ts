@@ -1,10 +1,14 @@
+import { readAuthToken } from './auth-storage';
 import type {
+  AuthResponse,
+  AuthUser,
   GlossaryEntry,
   ProjectDetail,
   ProjectSummary,
   PronounRule,
   RewriteOption,
   SeriesItem,
+  StudioConfigSnapshot,
   TranslationPresetId,
   TranslationProgressEvent,
 } from './types';
@@ -12,12 +16,25 @@ import type {
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, '') || 'http://localhost:4000';
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 async function requestJson<T>(
   path: string,
   init: RequestInit = {},
   keys?: { geminiApiKey?: string; groqApiKey?: string },
+  options?: { skipAuth?: boolean },
 ): Promise<T> {
   const headers = new Headers(init.headers);
+  if (!options?.skipAuth) {
+    const token = readAuthToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  }
   if (keys?.geminiApiKey?.trim()) {
     headers.set('x-gemini-api-key', keys.geminiApiKey.trim());
   }
@@ -32,6 +49,9 @@ async function requestJson<T>(
   });
 
   if (!response.ok) {
+    if (response.status === 401 && !options?.skipAuth) {
+      unauthorizedHandler?.();
+    }
     let message = `HTTP ${response.status}`;
     try {
       const body = (await response.json()) as { message?: string | string[] };
@@ -50,6 +70,36 @@ async function requestJson<T>(
 }
 
 export const apiClient = {
+  register(email: string, password: string): Promise<AuthResponse> {
+    return requestJson<AuthResponse>(
+      '/auth/register',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      },
+      undefined,
+      { skipAuth: true },
+    );
+  },
+
+  login(email: string, password: string): Promise<AuthResponse> {
+    return requestJson<AuthResponse>(
+      '/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      },
+      undefined,
+      { skipAuth: true },
+    );
+  },
+
+  me(): Promise<AuthUser> {
+    return requestJson<AuthUser>('/auth/me');
+  },
+
   listSeries(): Promise<SeriesItem[]> {
     return requestJson<SeriesItem[]>('/series');
   },
@@ -150,6 +200,7 @@ export const apiClient = {
       preset: TranslationPresetId;
       glossary: GlossaryEntry[];
       pronounRules: PronounRule[];
+      studioConfig: StudioConfigSnapshot;
     }>,
   ): Promise<ProjectDetail> {
     return requestJson<ProjectDetail>(`/projects/${encodeURIComponent(id)}`, {
@@ -303,20 +354,31 @@ export const apiClient = {
     voice: string;
     ratePercent?: number;
   }): Promise<Blob> {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    const token = readAuthToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
     const response = await fetch(`${API_BASE_URL}/dubbing/synthesize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
+      if (response.status === 401) {
+        unauthorizedHandler?.();
+      }
       throw new Error(`TTS HTTP ${response.status}`);
     }
     return response.blob();
   },
 
   getExportUrl(projectId: string, format: 'srt' | 'ass'): string {
-    return `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/export?format=${format}`;
+    const token = readAuthToken();
+    const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
+    return `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/export?format=${format}${tokenParam}`;
   },
 
   subscribeProjectEvents(
@@ -324,8 +386,10 @@ export const apiClient = {
     onEvent: (event: TranslationProgressEvent) => void,
     onError?: () => void,
   ): () => void {
+    const token = readAuthToken();
+    const tokenParam = token ? `?token=${encodeURIComponent(token)}` : '';
     const source = new EventSource(
-      `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/events`,
+      `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/events${tokenParam}`,
     );
 
     source.onmessage = (messageEvent) => {

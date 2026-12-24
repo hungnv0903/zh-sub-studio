@@ -351,6 +351,65 @@ export function parseHighlightedText(
   return parts;
 }
 
+/**
+ * Word-boundary auto-wrapper that fits subtitle lines inside `maxWidth`
+ * based on exact measured width (Canvas) or estimated width (ASS export),
+ * while preserving explicit line breaks and `*highlight*` spans across wraps.
+ */
+function wrapSubtitleLines(
+  text: string,
+  maxWidth: number,
+  measureWidth: (plain: string) => number,
+): string[] {
+  const safeMax = Math.max(40, maxWidth);
+  const paragraphs = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const wrapped: string[] = [];
+
+  for (const para of paragraphs) {
+    const trimmedPara = para.trim();
+    if (!trimmedPara) {
+      wrapped.push('');
+      continue;
+    }
+
+    const plainPara = trimmedPara.replace(/\*([^*]+)\*/g, '$1');
+    if (measureWidth(plainPara) <= safeMax) {
+      wrapped.push(trimmedPara);
+      continue;
+    }
+
+    // Tokenize into words preserving any `*` highlight markers
+    const words = trimmedPara.split(/\s+/);
+    let currentLine = '';
+    let highlightOpen = false;
+
+    const countUnpairedStars = (token: string): number =>
+      (token.match(/\*/g) ?? []).length;
+
+    for (const word of words) {
+      const candidate = currentLine ? `${currentLine} ${word}` : word;
+      const candidatePlain = candidate.replace(/\*/g, '');
+
+      if (currentLine && measureWidth(candidatePlain) > safeMax) {
+        wrapped.push(highlightOpen ? `${currentLine}*` : currentLine);
+        currentLine = highlightOpen ? `*${word}` : word;
+      } else {
+        currentLine = candidate;
+      }
+
+      if (countUnpairedStars(word) % 2 === 1) {
+        highlightOpen = !highlightOpen;
+      }
+    }
+
+    if (currentLine) {
+      wrapped.push(currentLine);
+    }
+  }
+
+  return wrapped;
+}
+
 export function drawSubtitleOnCanvas(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -373,22 +432,34 @@ export function drawSubtitleOnCanvas(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const titleY = canvasHeight * clamp(overlay.titleY, 0.04, 0.3);
-    const titleW = ctx.measureText(overlay.titleText).width;
-    const padX = titleFontSize * 0.6;
-    const padY = titleFontSize * 0.3;
+    const titlePadX = titleFontSize * 0.6;
+    const titlePadY = titleFontSize * 0.28;
+    const titleLineH = titleFontSize * 1.24;
+    const maxTitleW = Math.max(80, canvasWidth * 0.88 - titlePadX * 2);
+    const titleLines = wrapSubtitleLines(overlay.titleText, maxTitleW, (s) =>
+      ctx.measureText(s).width,
+    );
+    const titleW = titleLines.reduce(
+      (max, l) => Math.max(max, ctx.measureText(l).width),
+      0,
+    );
+    const totalTitleH = titleLines.length * titleLineH;
 
     ctx.fillStyle = hexToRgba(overlay.titleBgColor, overlay.titleBgOpacity);
     ctx.beginPath();
     ctx.roundRect(
-      canvasWidth / 2 - titleW / 2 - padX,
-      titleY - titleFontSize / 2 - padY,
-      titleW + padX * 2,
-      titleFontSize + padY * 2,
+      canvasWidth / 2 - titleW / 2 - titlePadX,
+      titleY - totalTitleH / 2 - titlePadY,
+      titleW + titlePadX * 2,
+      totalTitleH + titlePadY * 2,
       10,
     );
     ctx.fill();
     ctx.fillStyle = overlay.titleColor;
-    ctx.fillText(overlay.titleText, canvasWidth / 2, titleY);
+    const firstTitleY = titleY - totalTitleH / 2 + titleLineH / 2;
+    titleLines.forEach((line, i) => {
+      ctx.fillText(line, canvasWidth / 2, firstTitleY + i * titleLineH);
+    });
     ctx.restore();
   }
 
@@ -410,7 +481,11 @@ export function drawSubtitleOnCanvas(
   ctx.lineJoin = 'round';
   ctx.miterLimit = 2;
 
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const maxSubWidth = Math.max(
+    80,
+    canvasWidth * 0.86 - (style.backgroundEnabled ? paddingX * 2 : 0),
+  );
+  const lines = wrapSubtitleLines(text, maxSubWidth, (s) => ctx.measureText(s).width);
   const plainLines = lines.map((line) => line.replace(/\*([^*]+)\*/g, '$1'));
   const maxWidth = plainLines.reduce(
     (max, line) => Math.max(max, ctx.measureText(line).width),
@@ -527,17 +602,20 @@ export function generateStyledAss(
   style: SubtitleStyle,
   videoWidth: number = 1920,
   videoHeight: number = 1080,
-  title: string = 'ZH-VN Subtitle Studio',
+  title: string = 'BuSub',
   options?: {
     trimStartMs?: number;
     trimEndMs?: number | null;
     overlay?: OverlayConfig;
+    fontFamilyOverride?: string;
   },
 ): string {
   const safeW = Math.max(320, Math.round(videoWidth));
   const safeH = Math.max(240, Math.round(videoHeight));
   const trimStart = Math.max(0, options?.trimStartMs ?? 0);
   const trimEnd = options?.trimEndMs ?? null;
+  const resolvedFontFamily =
+    options?.fontFamilyOverride?.trim() || style.fontFamily;
 
   const fontSize = Math.max(14, Math.round(safeH * style.fontSizeRatio));
   const outline = style.backgroundEnabled
@@ -561,15 +639,16 @@ export function generateStyledAss(
   const posX = Math.round(safeW * clamp(style.positionX, 0.05, 0.95));
   const posY = Math.round(safeH * clamp(style.positionY, 0.05, 0.95));
 
+  const marginH = Math.round(safeW * 0.06);
   const styles = [
-    `Style: Default,${style.fontFamily},${fontSize},${primaryColour},&H000000FF,${outlineColour},${backColour},${boldFlag},0,0,0,100,100,0,0,${borderStyle},${outline},${shadow},5,20,20,20,1`,
+    `Style: Default,${resolvedFontFamily},${fontSize},${primaryColour},&H000000FF,${outlineColour},${backColour},${boldFlag},0,0,0,100,100,0,0,${borderStyle},${outline},${shadow},5,${marginH},${marginH},20,1`,
   ];
 
   const overlay = options?.overlay;
   if (overlay && overlay.titleText.trim().length > 0) {
     const titleSize = Math.max(14, Math.round(safeH * 0.042));
     styles.push(
-      `Style: Title,${style.fontFamily},${titleSize},${hexToAssColor(overlay.titleColor, 1)},&H000000FF,${hexToAssColor(overlay.titleBgColor, overlay.titleBgOpacity)},${hexToAssColor(overlay.titleBgColor, overlay.titleBgOpacity)},-1,0,0,0,100,100,0,0,3,${Math.max(4, Math.round(titleSize * 0.25))},0,5,20,20,20,1`,
+      `Style: Title,${resolvedFontFamily},${titleSize},${hexToAssColor(overlay.titleColor, 1)},&H000000FF,${hexToAssColor(overlay.titleBgColor, overlay.titleBgOpacity)},${hexToAssColor(overlay.titleBgColor, overlay.titleBgOpacity)},-1,0,0,0,100,100,0,0,3,${Math.max(4, Math.round(titleSize * 0.25))},0,5,${marginH},${marginH},20,1`,
     );
   }
 
@@ -579,6 +658,7 @@ export function generateStyledAss(
     'ScriptType: v4.00+',
     `PlayResX: ${safeW}`,
     `PlayResY: ${safeH}`,
+    'WrapStyle: 0',
     'ScaledBorderAndShadow: yes',
     '',
     '[V4+ Styles]',
@@ -617,7 +697,9 @@ export function generateStyledAss(
     );
     const durationCs = Math.max(10, Math.round((adjEnd - adjStart) / 10));
     const raw = cue.vi !== undefined && cue.vi.trim().length > 0 ? cue.vi : cue.zh;
-    const escapedLines = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const avgCharWidth = Math.max(6, fontSize * 0.56);
+    const maxLineWidth = Math.max(80, safeW * 0.86 - (style.backgroundEnabled ? outline * 2 : 0));
+    const escapedLines = wrapSubtitleLines(raw, maxLineWidth, (s) => s.length * avgCharWidth).join('\n');
 
     let animTag = '';
     let formattedText: string;
@@ -776,13 +858,53 @@ export function buildFfmpegBurnInArgs(params: {
     '-c:v',
     'libx264',
     '-preset',
-    'veryfast',
+    'ultrafast',
     '-crf',
-    '22',
+    '20',
     '-movflags',
     '+faststart',
     outputName,
   );
 
+  return args;
+}
+
+/**
+ * Fast audio-only remux args for Hybrid export (WebCodecs GPU video + original audio).
+ * Uses `-c:v copy` so video frames are untouched and merging takes ~0.5–1 second.
+ */
+export function buildFfmpegAudioMuxArgs(params: {
+  videoOnlyName: string;
+  originalInputName: string;
+  outputName: string;
+  videoEdit: VideoEditConfig;
+}): string[] {
+  const { videoOnlyName, originalInputName, outputName, videoEdit } = params;
+  const args: string[] = ['-i', videoOnlyName];
+
+  if (videoEdit.trimStartMs > 0) {
+    args.push('-ss', (videoEdit.trimStartMs / 1000).toFixed(3));
+  }
+  if (videoEdit.trimEndMs !== null && videoEdit.trimEndMs > videoEdit.trimStartMs) {
+    args.push('-to', (videoEdit.trimEndMs / 1000).toFixed(3));
+  }
+  args.push('-i', originalInputName);
+
+  args.push('-map', '0:v:0', '-map', '1:a?', '-c:v', 'copy');
+
+  if (Math.abs(videoEdit.volume - 1) > 0.01) {
+    args.push(
+      '-af',
+      `volume=${clamp(videoEdit.volume, 0, 2).toFixed(2)}`,
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+    );
+  } else {
+    args.push('-c:a', 'copy');
+  }
+
+  args.push('-shortest', '-movflags', '+faststart', outputName);
   return args;
 }

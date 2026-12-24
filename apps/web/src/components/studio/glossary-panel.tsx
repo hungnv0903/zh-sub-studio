@@ -164,7 +164,9 @@ export function GlossaryPanel({
                     }}
                   >
                     <SelectTrigger className="w-full">
-                      <SelectValue />
+                      <SelectValue>
+                        {CATEGORY_LABELS[entry.category ?? 'term']}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {(

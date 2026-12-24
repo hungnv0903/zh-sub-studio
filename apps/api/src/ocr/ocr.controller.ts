@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Headers, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Headers, Post, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -46,6 +47,7 @@ class ExtractOcrDto {
 }
 
 @Controller('ocr')
+@UseGuards(AuthGuard)
 export class OcrController {
   constructor(private readonly ocrService: HardsubOcrService) {}
 

@@ -81,27 +81,38 @@ export function VideoStudio({
 
   const activeVideoFile = externalVideoFile ?? localVideoFile;
 
-  const videoUrl = useMemo(() => {
-    if (!activeVideoFile) return null;
-    return URL.createObjectURL(activeVideoFile);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeVideoFile) {
+      return;
+    }
+    const nextUrl = URL.createObjectURL(activeVideoFile);
+    const timer = window.setTimeout(() => {
+      setVideoUrl(nextUrl);
+      setPlaybackError(null);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(nextUrl);
+    };
   }, [activeVideoFile]);
 
-  const logoUrl = useMemo(() => {
-    if (!logoFile) return null;
-    return URL.createObjectURL(logoFile);
+  useEffect(() => {
+    if (!logoFile) {
+      return;
+    }
+    const nextUrl = URL.createObjectURL(logoFile);
+    const timer = window.setTimeout(() => {
+      setLogoUrl(nextUrl);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(nextUrl);
+    };
   }, [logoFile]);
-
-  useEffect(() => {
-    return () => {
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
-    };
-  }, [videoUrl]);
-
-  useEffect(() => {
-    return () => {
-      if (logoUrl) URL.revokeObjectURL(logoUrl);
-    };
-  }, [logoUrl]);
 
   const dragStateRef = useRef<{
     mode: DragMode;
@@ -219,7 +230,13 @@ export function VideoStudio({
       if (e.code === 'Space' && !isEditing && videoRef.current) {
         e.preventDefault();
         if (videoRef.current.paused) {
-          void videoRef.current.play();
+          void videoRef.current.play().catch((err: unknown) => {
+            setPlaybackError(
+              err instanceof Error
+                ? `Không phát được video: ${err.message}`
+                : 'Không phát được video cục bộ.',
+            );
+          });
         } else {
           videoRef.current.pause();
         }
@@ -281,18 +298,28 @@ export function VideoStudio({
     onSelectLocalVideo?.(file);
     setCurrentTimeMs(0);
     setPlaying(false);
+    setPlaybackError(null);
   };
 
   const handleTogglePlay = async () => {
     const el = videoRef.current;
-    if (!el) return;
-    if (el.paused) {
-      if (videoEdit.trimStartMs > 0 && currentTimeMs < videoEdit.trimStartMs) {
-        el.currentTime = videoEdit.trimStartMs / 1000;
+    if (!el || !videoUrl) return;
+    setPlaybackError(null);
+    try {
+      if (el.paused) {
+        if (videoEdit.trimStartMs > 0 && currentTimeMs < videoEdit.trimStartMs) {
+          el.currentTime = videoEdit.trimStartMs / 1000;
+        }
+        await el.play();
+      } else {
+        el.pause();
       }
-      await el.play();
-    } else {
-      el.pause();
+    } catch (err: unknown) {
+      setPlaybackError(
+        err instanceof Error
+          ? `Không phát được video: ${err.message}`
+          : 'Không phát được video cục bộ.',
+      );
     }
   };
 
@@ -409,7 +436,7 @@ export function VideoStudio({
               ref={stageRef}
               className={`relative flex select-none items-center justify-center overflow-hidden bg-black ${ASPECT_CLASS[videoEdit.aspectRatio] ?? 'aspect-video w-full'}`}
             >
-              {videoUrl ? (
+              {activeVideoFile && videoUrl ? (
                 <video
                   ref={(el) => {
                     videoRef.current = el;
@@ -437,9 +464,18 @@ export function VideoStudio({
                       e.currentTarget.pause();
                     }
                   }}
-                  onPlay={() => setPlaying(true)}
+                  onPlay={() => {
+                    setPlaying(true);
+                    setPlaybackError(null);
+                  }}
                   onPause={() => setPlaying(false)}
                   onEnded={() => setPlaying(false)}
+                  onError={() => {
+                    setPlaying(false);
+                    setPlaybackError(
+                      'Trình duyệt không đọc được nguồn video. Hãy thử chọn lại file video MP4 (H.264/AAC).',
+                    );
+                  }}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-2 px-4 text-center text-zinc-400">
@@ -511,7 +547,7 @@ export function VideoStudio({
               ) : null}
 
               {/* Draggable Logo Watermark */}
-              {logoUrl ? (
+              {logoFile && logoUrl ? (
                 /* eslint-disable-next-line @next/next/no-img-element */
                 <img
                   src={logoUrl}
@@ -602,7 +638,13 @@ export function VideoStudio({
             </div>
 
             <div className="max-w-md truncate text-[11px] text-zinc-400">
-              {activeCue ? `#${activeCue.id}: ${activeCue.vi || activeCue.zh}` : '—'}
+              {playbackError ? (
+                <span className="text-red-400">{playbackError}</span>
+              ) : activeCue ? (
+                `#${activeCue.id}: ${activeCue.vi || activeCue.zh}`
+              ) : (
+                '—'
+              )}
             </div>
           </div>
         </div>

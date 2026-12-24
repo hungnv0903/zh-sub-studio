@@ -44,6 +44,9 @@ const PronounRuleSchema = SchemaFactory.createForClass(PronounRuleDoc);
 
 @Schema({ timestamps: true, collection: 'series' })
 export class Series {
+  @Prop({ type: String, index: true })
+  userId?: string;
+
   @Prop({ required: true, trim: true })
   title!: string;
 

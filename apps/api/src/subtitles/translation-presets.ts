@@ -23,7 +23,7 @@ export const TRANSLATION_PRESETS: Record<TranslationPresetId, TranslationPreset>
     id: 'douyin_entertainment',
     label: 'Douyin / Giải trí',
     systemGuidance:
-      'Lời thoại ngắn gọn, súc tích, nhịp nhanh, bắt trend tự nhiên phù hợp video ngắn Shorts/TikTok/Douyin. Ưu tiên câu dễ đọc lướt (không rườm rà), tránh dịch word-by-word.',
+      'Lời thoại ngắn gọn, súc tích, nhịp nhanh, bắt trend tự nhiên phù hợp video ngắn Shorts/TikTok/Douyin. Giữ câu ngắn (1–2 dòng, ≤42 ký tự/dòng), tuyệt đối tránh dài dòng hay dịch word-by-word.',
   },
   documentary_tech: {
     id: 'documentary_tech',

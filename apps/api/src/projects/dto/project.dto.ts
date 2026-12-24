@@ -7,6 +7,7 @@ import {
   IsMongoId,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Min,
@@ -62,6 +63,10 @@ export class UpdateProjectMetaDto {
   @ValidateNested({ each: true })
   @Type(() => PronounRuleDto)
   pronounRules?: PronounRuleDto[];
+
+  @IsOptional()
+  @IsObject()
+  studioConfig?: Record<string, unknown>;
 }
 
 export class CueUpdateItemDto {

@@ -106,6 +106,9 @@ const ProjectPronounRuleSchema = SchemaFactory.createForClass(ProjectPronounRule
 
 @Schema({ timestamps: true, collection: 'projects' })
 export class Project {
+  @Prop({ type: String, index: true })
+  userId?: string;
+
   @Prop({ required: true, trim: true })
   title!: string;
 
@@ -162,6 +165,9 @@ export class Project {
 
   @Prop({ default: 0 })
   totalChunks!: number;
+
+  @Prop({ type: Object })
+  studioConfig?: Record<string, unknown>;
 
   @Prop()
   lastJobId?: string;

@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Post, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Res, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard';
 import { IsInt, IsNotEmpty, IsOptional, IsString, Max, Min } from 'class-validator';
 import type { Response } from 'express';
 import { DubbingService } from './dubbing.service';
@@ -20,6 +21,7 @@ class SynthesizeDto {
 }
 
 @Controller('dubbing')
+@UseGuards(AuthGuard)
 export class DubbingController {
   constructor(private readonly dubbingService: DubbingService) {}
 

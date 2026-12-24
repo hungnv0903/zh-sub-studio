@@ -84,11 +84,15 @@ export class AuthService {
     private readonly configService: ConfigService,
   ) {}
 
-  private getSecret(): string {
+  getSecret(): string {
     return (
       this.configService.get<string>('AUTH_SECRET')?.trim() ||
       this.fallbackSecret
     );
+  }
+
+  verifyAccessToken(token: string): TokenPayload {
+    return verifyToken(token, this.getSecret());
   }
 
   private todayKey(): string {
@@ -172,7 +176,7 @@ export class AuthService {
     }
 
     const token = authHeader.slice('Bearer '.length).trim();
-    const payload = verifyToken(token, this.getSecret());
+    const payload = this.verifyAccessToken(token);
     const user = await this.userModel.findById(payload.sub).exec();
     if (!user) {
       throw new UnauthorizedException('Account not found.');

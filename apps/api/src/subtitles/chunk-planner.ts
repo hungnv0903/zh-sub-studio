@@ -9,6 +9,24 @@ import type {
 export const DEFAULT_CHUNK_SIZE = 40;
 export const DEFAULT_CONTEXT_SIZE = 5;
 
+/**
+ * Strips trailing commas and single periods from each subtitle line while
+ * preserving ellipses (... / …), question marks (?), and exclamation marks (!).
+ */
+export function stripTrailingSubtitlePunctuation(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      let trimmed = line.trim();
+      if (/(\.{2,}|…)$/.test(trimmed)) {
+        return trimmed;
+      }
+      trimmed = trimmed.replace(/[.,，。、]+$/, '').trimEnd();
+      return trimmed;
+    })
+    .join('\n');
+}
+
 export function buildTranslationChunks(
   cues: SubtitleCue[],
   chunkSize: number = DEFAULT_CHUNK_SIZE,
@@ -84,7 +102,7 @@ export function mergeChunkTranslations(
     if (translated.has(output.id)) {
       continue;
     }
-    const cleaned = output.vi.trim();
+    const cleaned = stripTrailingSubtitlePunctuation(output.vi.trim());
     if (cleaned.length > 0) {
       translated.set(output.id, cleaned);
     }

@@ -1,0 +1,275 @@
+<!DOCTYPE html><html lang="vi"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ZH-VN Subtitle Studio — Video mới (Desktop)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#A3E635',
+        'on-primary': '#121F00',
+        'primary-container': '#213600',
+        'on-primary-container': '#D4FF93',
+        'secondary': '#FB7185',
+        'on-secondary': '#400010',
+        'secondary-container': '#67001F',
+        'on-secondary-container': '#FFDADC',
+        'tertiary': '#38BDF8',
+        'on-tertiary': '#082F49',
+        'error': '#FFB4AB',
+        'on-error': '#690005',
+        'error-container': '#93000A',
+        'on-error-container': '#FFDAD6',
+        'success': '#4ADE80',
+        'on-success': '#052E16',
+        'warning': '#FBBF24',
+        'on-warning': '#451A03',
+        'background': '#111317',
+        'on-background': '#E2E2E8',
+        'surface': '#111317',
+        'surface-container-lowest': '#0C0E12',
+        'surface-container-low': '#1A1C20',
+        'surface-container': '#1E2024',
+        'surface-container-high': '#282A2E',
+        'surface-container-highest': '#333539',
+        'on-surface': '#E2E2E8',
+        'on-surface-variant': '#AAABB0',
+        'outline': '#76777C',
+        'outline-variant': '#2F3035',
+        'scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Space Grotesk"', 'sans-serif'],
+        'headline': ['"Space Grotesk"', 'sans-serif'],
+        'title': ['"Space Grotesk"', 'sans-serif'],
+        'body': ['"Geist"', 'sans-serif'],
+        'label': ['"Geist"', 'sans-serif'],
+        'mono': ['"Geist Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '28px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-[1024px] flex flex-col bg-surface" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Top Studio Header (Tonal Surface Low) -->
+    <header class="sticky top-0 z-30 bg-surface-container-low px-gutter-xl py-gutter-sm flex items-center justify-between gap-gutter-lg">
+      <div class="flex items-center gap-gutter-md">
+        <div class="w-9 h-9 rounded-md bg-primary flex items-center justify-center text-on-primary shrink-0">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">subtitles</span>
+        </div>
+        <div class="flex flex-col">
+          <h1 data-design-text-token="title-md" class="font-title text-title-md text-on-surface leading-none">ZH-VN Subtitle Studio</h1>
+          <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">Dịch phụ đề theo ngữ cảnh cho Content Creator</span>
+        </div>
+      </div>
+
+      <nav aria-label="Thanh công cụ chính" class="flex items-center gap-gutter-sm flex-wrap">
+        <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container-high text-on-surface font-label text-label-md hover:bg-surface-container-highest transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">folder_open</span>
+          <span data-design-text-token="label-md">Bộ phim</span>
+        </button>
+        <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container-high text-on-surface font-label text-label-md hover:bg-surface-container-highest transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">auto_fix_high</span>
+          <span data-design-text-token="label-md">Dịch hàng loạt</span>
+        </button>
+        <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container-high text-on-surface font-label text-label-md hover:bg-surface-container-highest transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px] text-success" aria-hidden="true">key</span>
+          <span data-design-text-token="label-md">BYOK: Đã gắn</span>
+        </button>
+        <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container-high text-on-surface font-label text-label-md hover:bg-surface-container-highest transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">upload_file</span>
+          <span data-design-text-token="label-md">Tải sub (.srt/.ass)</span>
+        </button>
+        <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-xs rounded-full bg-primary text-on-primary font-label text-label-md hover:opacity-90 transition-opacity duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add_circle</span>
+          <span data-design-text-token="label-md">Video mới (ASR)</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Main 2-Column Layout: Empty Project Rail + ASR Upload Workspace -->
+    <div class="flex-1 grid grid-cols-12 gap-gutter-lg p-gutter-lg max-w-[1440px] w-full mx-auto items-start">
+
+      <!-- Left Rail: Projects (Empty State) -->
+      <aside class="col-span-3 rounded-lg bg-surface-container-low p-gutter-md flex flex-col gap-gutter-md min-h-[1024px]" data-stitch-vh="min-h-[1024px]===min-h-screen">
+        <div class="flex items-center justify-between">
+          <h2 data-design-text-token="label-md" class="font-label text-label-md text-on-surface-variant uppercase tracking-wider">DỰ ÁN (0)</h2>
+          <button type="button" aria-label="Làm mới danh sách dự án" class="w-8 h-8 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
+          </button>
+        </div>
+
+        <div class="p-gutter-lg rounded-md bg-surface-container border border-dashed border-outline-variant flex flex-col items-center text-center gap-gutter-sm">
+          <div class="w-10 h-10 rounded-full bg-surface-container-high flex items-center justify-center text-on-surface-variant">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">video_library</span>
+          </div>
+          <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant text-pretty">
+            Chưa có file phụ đề nào. Bấm &#34;Tải sub&#34; hoặc kéo thả video để bắt đầu.
+          </p>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <main class="col-span-9 flex flex-col gap-gutter-md">
+
+        <!-- Status Toast Banner (Dismissible) -->
+        <div id="status-banner" class="px-gutter-lg py-gutter-sm rounded-md bg-surface-container flex items-center justify-between gap-gutter-md">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant" aria-hidden="true">info</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">Đã xóa dự án.</span>
+          </div>
+          <button type="button" onclick="document.getElementById(&#39;status-banner&#39;).setAttribute(&#39;hidden&#39;, &#39;&#39;)" class="px-gutter-sm py-gutter-xs rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface font-label text-label-sm">
+            <span data-design-text-token="label-sm">Ẩn</span>
+          </button>
+        </div>
+
+        <!-- Primary New Video ASR Card -->
+        <section class="p-gutter-xl rounded-lg bg-surface-container-low flex flex-col gap-gutter-lg">
+
+          <!-- Drag & Drop Zone (Surface Container Lowest) -->
+          <div class="p-gutter-xl rounded-lg bg-surface-container-lowest border border-dashed border-outline-variant hover:border-primary transition-colors duration-state-change flex flex-col items-center text-center gap-gutter-md cursor-pointer">
+            <div class="w-14 h-14 rounded-full bg-primary-container text-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[28px]" aria-hidden="true">movie</span>
+            </div>
+
+            <div class="flex flex-col gap-gutter-xs max-w-xl">
+              <h2 data-design-text-token="headline-md" class="font-headline text-headline-md text-on-surface text-balance">Kéo thả video .MP4 để tự tách &amp; dịch phụ đề</h2>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant text-pretty">
+                Video giữ 100% cục bộ trên trình duyệt — không tải video gốc lên máy chủ.
+              </p>
+            </div>
+
+            <!-- 3-Step Visual Pipeline Pills -->
+            <div class="flex flex-wrap items-center justify-center gap-gutter-xs">
+              <span data-design-text-token="mono-sm" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container text-on-surface font-mono text-mono-sm">
+                <span class="material-symbols-outlined text-[14px] text-primary" aria-hidden="true">memory</span>
+                1. ffmpeg.wasm 16kHz
+              </span>
+              <span class="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden="true">arrow_forward</span>
+              <span data-design-text-token="mono-sm" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container text-on-surface font-mono text-mono-sm">
+                <span class="material-symbols-outlined text-[14px] text-tertiary" aria-hidden="true">graphic_eq</span>
+                2. Groq Whisper ASR
+              </span>
+              <span class="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden="true">arrow_forward</span>
+              <span data-design-text-token="mono-sm" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container text-on-surface font-mono text-mono-sm">
+                <span class="material-symbols-outlined text-[14px] text-secondary" aria-hidden="true">auto_awesome</span>
+                3. Gemini Ngữ cảnh
+              </span>
+            </div>
+          </div>
+
+          <!-- 3-Column Configuration Form (Surface Container) -->
+          <div class="p-gutter-lg rounded-md bg-surface-container grid grid-cols-3 gap-gutter-md">
+            <label class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface-variant">Tên dự án</span>
+              <input type="text" placeholder="Tên tập / video..." class="w-full rounded bg-surface-container-high border-0 px-gutter-md py-gutter-sm font-body text-body-md text-on-surface placeholder:text-on-surface-variant focus:ring-1 focus:ring-primary">
+            </label>
+
+            <label class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface-variant">Preset văn phong</span>
+              <select class="w-full rounded bg-surface-container-high border-0 px-gutter-md py-gutter-sm font-body text-body-md text-on-surface focus:ring-1 focus:ring-primary">
+                <option>douyin_entertainment</option>
+                <option>review_phim</option>
+                <option>co_trang_kiem_hiep</option>
+                <option>podcast_chia_se</option>
+              </select>
+            </label>
+
+            <label class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-on-surface-variant">Bộ phim (tùy chọn)</span>
+              <select class="w-full rounded bg-surface-container-high border-0 px-gutter-md py-gutter-sm font-body text-body-md text-on-surface focus:ring-1 focus:ring-primary">
+                <option>Không gắn bộ phim (none)</option>
+                <option>Tạo bộ phim mới...</option>
+              </select>
+            </label>
+          </div>
+
+          <!-- Auto-Translate Option -->
+          <label class="p-gutter-md rounded-md bg-surface-container flex items-center gap-gutter-md cursor-pointer">
+            <input type="checkbox" checked class="w-5 h-5 rounded bg-surface-container-highest border-outline-variant text-primary focus:ring-primary">
+            <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">
+              Tự động dịch ngay sang tiếng Việt sau khi Groq Whisper tách sub xong (bỏ chọn nếu muốn duyệt Glossary trước)
+            </span>
+          </label>
+
+          <!-- Action Row -->
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md pt-gutter-sm">
+            <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-surface-container-high text-on-surface font-label text-label-md hover:bg-surface-container-highest transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">upload_file</span>
+              <span data-design-text-token="label-md">Hoặc tải file .srt / .ass có sẵn</span>
+            </button>
+
+            <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-xl py-gutter-sm rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change">
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">auto_awesome</span>
+              <span data-design-text-token="label-lg">Tách Sub &amp; Mở Studio</span>
+            </button>
+          </div>
+
+        </section>
+      </main>
+
+    </div>
+  </div>
+
+
+</body></html>

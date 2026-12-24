@@ -3,7 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import Groq, { toFile } from 'groq-sdk';
 import { withExponentialBackoff } from '../subtitles/retry';
 import type { SubtitleCue } from '../subtitles/subtitle.types';
-import { normalizeWhisperSegments, type WhisperSegment } from './asr-normalizer';
+import {
+  normalizeWhisperSegments,
+  normalizeWhisperWords,
+  type WhisperSegment,
+  type WhisperWord,
+} from './asr-normalizer';
 import {
   GEMINI_ASR_MODEL,
   transcribeWithGeminiAudio,
@@ -30,11 +35,13 @@ export interface GroqTranscriptionRequest {
   model: string;
   language: string;
   response_format: 'verbose_json';
+  timestamp_granularities?: Array<'word' | 'segment'>;
 }
 
 export interface GroqTranscriptionResponse {
   text?: string;
   segments?: WhisperSegment[];
+  words?: WhisperWord[];
 }
 
 export interface GroqTranscriptionClient {
@@ -76,6 +83,9 @@ function createDefaultGroqClient(apiKey: string): GroqTranscriptionClient {
             model: request.model,
             language: request.language,
             response_format: request.response_format,
+            ...(request.timestamp_granularities
+              ? { timestamp_granularities: request.timestamp_granularities }
+              : {}),
           })) as unknown as GroqTranscriptionResponse;
           return response;
         },
@@ -171,6 +181,7 @@ export class AsrService {
               model,
               language: input.language ?? 'zh',
               response_format: 'verbose_json',
+              timestamp_granularities: ['word', 'segment'],
             }),
           {
             maxRetries: input.maxRetries ?? 2,
@@ -178,7 +189,10 @@ export class AsrService {
           },
         );
 
-        const cues = normalizeWhisperSegments(response.segments ?? []);
+        const cues =
+          Array.isArray(response.words) && response.words.length > 0
+            ? normalizeWhisperWords(response.words)
+            : normalizeWhisperSegments(response.segments ?? []);
         if (cues.length === 0 && response.text?.trim()) {
           return {
             cues: normalizeWhisperSegments([

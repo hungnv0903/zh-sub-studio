@@ -2,7 +2,6 @@
 
 import {
   useCallback,
-  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -10,74 +9,165 @@ import {
 } from 'react';
 import {
   AlertTriangle,
-  BookOpen,
-  Download,
+  CloudCheck,
   Film,
+  FolderOpen,
+  Info,
   KeyRound,
   Layers,
-  Play,
+  Loader2,
+  LogOut,
+  PlusCircle,
   RefreshCw,
   Save,
-  Search,
-  Subtitles,
   Trash2,
   UploadCloud,
+  Video,
+  X,
 } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { apiClient } from '@/lib/api-client';
+  apiClient,
+  setUnauthorizedHandler,
+} from '@/lib/api-client';
 import { extractCompressedAudio } from '@/lib/audio-extractor';
-import { readByokKeys, saveByokKeys, type ByokKeys } from '@/lib/byok-storage';
-import { groupIssuesByCueId, lintSubtitlesClient } from '@/lib/subtitle-linter';
 import {
-  TRANSLATION_PRESET_LABELS,
-  type GlossaryEntry,
-  type ProjectDetail,
-  type ProjectStatus,
-  type ProjectSummary,
-  type PronounRule,
-  type RewriteOption,
-  type SeriesItem,
-  type SubtitleCue,
-  type TranslationPresetId,
+  clearAuthSession,
+  readAuthSession,
+  saveAuthSession,
+} from '@/lib/auth-storage';
+import { readByokKeys, saveByokKeys, type ByokKeys } from '@/lib/byok-storage';
+import { useEditorStyleStore } from '@/lib/editor-store';
+import {
+  deleteLocalVideoForProject,
+  loadLocalVideoForProject,
+  saveLocalVideoForProject,
+} from '@/lib/local-media-store';
+import { groupIssuesByCueId, lintSubtitlesClient } from '@/lib/subtitle-linter';
+import { autoSplitLongCues } from '@/lib/subtitle-time';
+
+const ACTIVE_PROJECT_KEY = 'busub:active-project-id:v1';
+const CUES_DRAFT_PREFIX = 'busub:cues-draft:v1:';
+
+interface PersistedCuesDraft {
+  cues: SubtitleCue[];
+  dirtyIds: number[];
+  fullReplace: boolean;
+}
+
+function readActiveProjectId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeActiveProjectId(id: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (id) window.localStorage.setItem(ACTIVE_PROJECT_KEY, id);
+    else window.localStorage.removeItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function writeCuesDraft(projectId: string, draft: PersistedCuesDraft): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${CUES_DRAFT_PREFIX}${projectId}`,
+      JSON.stringify(draft),
+    );
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function readCuesDraft(projectId: string): PersistedCuesDraft | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${CUES_DRAFT_PREFIX}${projectId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedCuesDraft>;
+    if (!Array.isArray(parsed.cues) || !Array.isArray(parsed.dirtyIds)) return null;
+    return {
+      cues: parsed.cues,
+      dirtyIds: parsed.dirtyIds,
+      fullReplace: Boolean(parsed.fullReplace),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearCuesDraft(projectId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`${CUES_DRAFT_PREFIX}${projectId}`);
+  } catch {
+    // Ignore errors
+  }
+}
+import type {
+  AuthResponse,
+  AuthUser,
+  GlossaryEntry,
+  ProjectDetail,
+  ProjectStatus,
+  ProjectSummary,
+  PronounRule,
+  RewriteOption,
+  SeriesItem,
+  SubtitleCue,
+  TranslationPresetId,
 } from '@/lib/types';
+import { AuthScreen } from './auth-screen';
 import { BatchTranslateDialog } from './batch-translate-dialog';
+import { BuSubLogo } from './busub-logo';
 import { ByokDialog } from './byok-dialog';
-import { GlossaryPanel } from './glossary-panel';
 import { RewriteDialog } from './rewrite-dialog';
 import { SeriesDialog } from './series-dialog';
-import { SubtitleRow } from './subtitle-row';
+import { StudioNleWorkspace } from './studio-nle-workspace';
 import { UploadDialog } from './upload-dialog';
+import { UserAvatarMenu } from './user-avatar-menu';
 import { VideoFirstDropzone } from './video-first-dropzone';
-import { VideoStudio } from './video-studio';
-
-type QaFilter = 'all' | 'issues' | 'errors' | 'untranslated';
 
 const STATUS_META: Record<
   ProjectStatus,
-  { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' }
+  { label: string; className: string }
 > = {
-  draft: { label: 'Nháp', variant: 'outline' },
-  queued: { label: 'Đang chờ', variant: 'secondary' },
-  translating: { label: 'Đang dịch', variant: 'default' },
-  completed: { label: 'Hoàn tất', variant: 'secondary' },
-  failed: { label: 'Lỗi', variant: 'destructive' },
+  draft: {
+    label: 'Nháp',
+    className: 'bg-surface-high text-on-surface-variant',
+  },
+  queued: {
+    label: 'Đang chờ',
+    className: 'bg-sky-accent/15 text-sky-accent',
+  },
+  translating: {
+    label: 'Đang dịch',
+    className: 'bg-primary-container text-on-primary-container',
+  },
+  completed: {
+    label: 'Hoàn tất',
+    className: 'bg-success/15 text-success',
+  },
+  failed: {
+    label: 'Lỗi',
+    className: 'bg-coral-container text-on-coral-container',
+  },
 };
 
-const EMPTY_ISSUES: never[] = [];
-
 export function SubtitleStudio() {
+  // Authentication states
+  const [authChecking, setAuthChecking] = useState(true);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  // Workspace states
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [seriesList, setSeriesList] = useState<SeriesItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -86,11 +176,11 @@ export function SubtitleStudio() {
     geminiApiKey: '',
     groqApiKey: '',
   });
-  const [activeTab, setActiveTab] = useState<string>('editor');
   const [showVideoHome, setShowVideoHome] = useState(false);
   const [videoFilesByProject, setVideoFilesByProject] = useState<
     Record<string, File>
   >({});
+  const [burnTriggerSeq, setBurnTriggerSeq] = useState(0);
 
   // Video-first ASR pipeline states
   const [asrProcessing, setAsrProcessing] = useState(false);
@@ -98,10 +188,23 @@ export function SubtitleStudio() {
   const [asrStage, setAsrStage] = useState('');
   const [asrError, setAsrError] = useState<string | null>(null);
 
-  const [loadingList, setLoadingList] = useState(true);
+  const [loadingList, setLoadingList] = useState(false);
   const [loadingProject, setLoadingProject] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Auto-hide toast notifications so they never linger or push the layout
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!apiError) return;
+    const timer = window.setTimeout(() => setApiError(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [apiError]);
 
   // Dialog states
   const [byokOpen, setByokOpen] = useState(false);
@@ -109,14 +212,13 @@ export function SubtitleStudio() {
   const [seriesOpen, setSeriesOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
 
-  // Editing & filtering states
-  const [searchQuery, setSearchQuery] = useState('');
-  const deferredSearch = useDeferredValue(searchQuery);
-  const [qaFilter, setQaFilter] = useState<QaFilter>('all');
+  // Editing & dirty state tracking
   const dirtyCueIdsRef = useRef<Set<number>>(new Set());
   const fullReplaceDirtyRef = useRef(false);
   const [dirtyCount, setDirtyCount] = useState(0);
   const [savingCues, setSavingCues] = useState(false);
+  const [hasSavedCurrent, setHasSavedCurrent] = useState(false);
+  const studioDirty = useEditorStyleStore((s) => s.dirty);
 
   // Glossary & translation states
   const [extractingGlossary, setExtractingGlossary] = useState(false);
@@ -136,6 +238,55 @@ export function SubtitleStudio() {
   const [rewriteError, setRewriteError] = useState<string | null>(null);
   const [rewriteOptions, setRewriteOptions] = useState<RewriteOption[]>([]);
 
+  const handleSignOut = useCallback((reason?: string) => {
+    clearAuthSession();
+    setCurrentUser(null);
+    setProjects([]);
+    setSeriesList([]);
+    setSelectedId(null);
+    setActiveProject(null);
+    setShowVideoHome(false);
+    setLiveProgress(null);
+    setNotice(null);
+    setApiError(null);
+    setAuthNotice(reason ?? null);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      handleSignOut('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [handleSignOut]);
+
+  // Verify stored JWT session on startup
+  useEffect(() => {
+    let active = true;
+    const verify = async () => {
+      const stored = readAuthSession();
+      if (!stored) {
+        if (active) setAuthChecking(false);
+        return;
+      }
+      try {
+        const profile = await apiClient.me();
+        if (!active) return;
+        saveAuthSession({ token: stored.token, user: profile });
+        setCurrentUser(profile);
+      } catch {
+        if (!active) return;
+        clearAuthSession();
+        setCurrentUser(null);
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    };
+    void verify();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     setLoadingList(true);
     setApiError(null);
@@ -148,7 +299,17 @@ export function SubtitleStudio() {
       setByokKeys(storedKeys);
       setProjects(nextProjects);
       setSeriesList(nextSeries);
-      setSelectedId((prev) => prev ?? nextProjects[0]?._id ?? null);
+      const storedId = readActiveProjectId();
+      if (storedId && nextProjects.some((p) => p._id === storedId)) {
+        setSelectedId((prev) =>
+          prev && nextProjects.some((p) => p._id === prev) ? prev : storedId,
+        );
+      } else {
+        // Stay on Home if no active project is remembered
+        setShowVideoHome(true);
+        setSelectedId(null);
+        setActiveProject(null);
+      }
     } catch (err: unknown) {
       setByokKeys(readByokKeys());
       setApiError(
@@ -166,10 +327,32 @@ export function SubtitleStudio() {
     setApiError(null);
     try {
       const detail = await apiClient.getProject(id);
-      setActiveProject(detail);
-      dirtyCueIdsRef.current.clear();
-      fullReplaceDirtyRef.current = false;
-      setDirtyCount(0);
+      writeActiveProjectId(id);
+      useEditorStyleStore.getState().loadForProject(id, detail.studioConfig);
+
+      // Restore unsaved cue edits draft if user reloaded before clicking Save
+      const draft = readCuesDraft(id);
+      if (draft && draft.dirtyIds.length > 0) {
+        setActiveProject({ ...detail, cues: draft.cues });
+        dirtyCueIdsRef.current = new Set(draft.dirtyIds);
+        fullReplaceDirtyRef.current = draft.fullReplace;
+        setDirtyCount(draft.dirtyIds.length);
+        setHasSavedCurrent(false);
+      } else {
+        setActiveProject(detail);
+        dirtyCueIdsRef.current.clear();
+        fullReplaceDirtyRef.current = false;
+        setDirtyCount(0);
+        setHasSavedCurrent(false);
+      }
+
+      // Restore persisted local video File from IndexedDB (100% client-side)
+      void loadLocalVideoForProject(id).then((savedFile) => {
+        if (!savedFile) return;
+        setVideoFilesByProject((prev) =>
+          prev[id] ? prev : { ...prev, [id]: savedFile },
+        );
+      });
       setLiveProgress(
         detail.totalChunks > 0
           ? {
@@ -190,31 +373,27 @@ export function SubtitleStudio() {
     }
   }, []);
 
+  // Load workspace once authenticated
   useEffect(() => {
-    let active = true;
-    const init = async () => {
-      await loadWorkspace();
-      if (!active) return;
-    };
-    void init();
-    return () => {
-      active = false;
-    };
-  }, [loadWorkspace]);
+    if (!currentUser) return;
+    const timer = window.setTimeout(() => {
+      void loadWorkspace();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [currentUser, loadWorkspace]);
 
+  // Fetch active project detail whenever selection changes
   useEffect(() => {
-    if (!selectedId) {
-      return;
-    }
+    if (!currentUser || !selectedId) return;
     const timer = window.setTimeout(() => {
       void loadProjectDetail(selectedId);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [selectedId, loadProjectDetail]);
+  }, [currentUser, selectedId, loadProjectDetail]);
 
-  // Subscribe to SSE translation progress for the selected project
+  // Subscribe to SSE translation progress
   useEffect(() => {
-    if (!selectedId) return;
+    if (!currentUser || !selectedId) return;
 
     const unsubscribe = apiClient.subscribeProjectEvents(selectedId, (event) => {
       setLiveProgress({
@@ -253,13 +432,27 @@ export function SubtitleStudio() {
     });
 
     return unsubscribe;
-  }, [selectedId, loadProjectDetail]);
+  }, [currentUser, selectedId, loadProjectDetail]);
+
+  const goToHome = useCallback(() => {
+    writeActiveProjectId(null);
+    setShowVideoHome(true);
+  }, []);
+
+  const handleAuthenticated = (session: AuthResponse) => {
+    saveAuthSession(session);
+    setAuthNotice(null);
+    setCurrentUser(session.user);
+    goToHome();
+  };
 
   const handleSaveByok = (nextKeys: ByokKeys) => {
     setByokKeys(nextKeys);
     saveByokKeys(nextKeys);
     const hasAny = Boolean(nextKeys.geminiApiKey || nextKeys.groqApiKey);
-    setNotice(hasAny ? 'Đã lưu API Key cá nhân trên trình duyệt.' : 'Đã xóa API Key cá nhân.');
+    setNotice(
+      hasAny ? 'Đã lưu API Key cá nhân trên trình duyệt.' : 'Đã xóa API Key cá nhân.',
+    );
   };
 
   const handleStartVideoPipeline = async (params: {
@@ -299,11 +492,13 @@ export function SubtitleStudio() {
         ...prev,
         [created._id]: params.videoFile,
       }));
+      void saveLocalVideoForProject(created._id, params.videoFile);
+      writeActiveProjectId(created._id);
+      useEditorStyleStore.getState().loadForProject(created._id);
       setProjects((prev) => [created, ...prev]);
       setSelectedId(created._id);
       setActiveProject(created);
       setShowVideoHome(false);
-      setActiveTab('studio');
 
       if (params.autoTranslate) {
         setAsrProgress(90);
@@ -356,8 +551,9 @@ export function SubtitleStudio() {
     setProjects((prev) => [created, ...prev]);
     setSelectedId(created._id);
     setShowVideoHome(false);
-    setActiveTab('editor');
-    setNotice(`Đã tải "${created.title}" (${created.cues.length} dòng, bảng mã: ${created.encoding}).`);
+    setNotice(
+      `Đã tải "${created.title}" (${created.cues.length} dòng, bảng mã: ${created.encoding}).`,
+    );
   };
 
   const handleCreateSeries = async (payload: {
@@ -372,11 +568,15 @@ export function SubtitleStudio() {
 
   const handleDeleteProject = async (id: string) => {
     await apiClient.deleteProject(id);
+    clearCuesDraft(id);
+    useEditorStyleStore.getState().clearProjectDraft(id);
+    void deleteLocalVideoForProject(id);
     setProjects((prev) => {
       const next = prev.filter((p) => p._id !== id);
       if (selectedId === id) {
         const fallbackId = next[0]?._id ?? null;
         setSelectedId(fallbackId);
+        writeActiveProjectId(fallbackId);
         if (!fallbackId) {
           setActiveProject(null);
         }
@@ -394,15 +594,21 @@ export function SubtitleStudio() {
   };
 
   const handleChangeVi = useCallback((cueId: number, value: string) => {
-    setActiveProject((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        cues: prev.cues.map((cue) => (cue.id === cueId ? { ...cue, vi: value } : cue)),
-      };
-    });
     dirtyCueIdsRef.current.add(cueId);
     setDirtyCount(dirtyCueIdsRef.current.size);
+    setHasSavedCurrent(false);
+    setActiveProject((prev) => {
+      if (!prev) return prev;
+      const nextCues = prev.cues.map((cue) =>
+        cue.id === cueId ? { ...cue, vi: value } : cue,
+      );
+      writeCuesDraft(prev._id, {
+        cues: nextCues,
+        dirtyIds: Array.from(dirtyCueIdsRef.current),
+        fullReplace: fullReplaceDirtyRef.current,
+      });
+      return { ...prev, cues: nextCues };
+    });
   }, []);
 
   const handleReplaceCues = useCallback(
@@ -411,55 +617,124 @@ export function SubtitleStudio() {
       changedCueIds?: number[],
       forceFullReplace: boolean = false,
     ) => {
-      setActiveProject((prev) => {
-        if (forceFullReplace || (prev && prev.cues.length !== nextCues.length)) {
-          fullReplaceDirtyRef.current = true;
-        }
-        return prev ? { ...prev, cues: nextCues } : prev;
-      });
       const ids = changedCueIds ?? nextCues.map((c) => c.id);
       for (const id of ids) {
         dirtyCueIdsRef.current.add(id);
       }
       setDirtyCount(dirtyCueIdsRef.current.size);
+      setHasSavedCurrent(false);
+      setActiveProject((prev) => {
+        if (!prev) return prev;
+        if (forceFullReplace || prev.cues.length !== nextCues.length) {
+          fullReplaceDirtyRef.current = true;
+        }
+        writeCuesDraft(prev._id, {
+          cues: nextCues,
+          dirtyIds: Array.from(dirtyCueIdsRef.current),
+          fullReplace: fullReplaceDirtyRef.current,
+        });
+        return { ...prev, cues: nextCues };
+      });
     },
     [],
   );
 
-  const handleSaveCues = async () => {
-    if (!activeProject || dirtyCueIdsRef.current.size === 0) return;
+  const handleAutoSplitLongCues = async () => {
+    if (!activeProject) return;
+    const { cues: nextCues, splitCount } = autoSplitLongCues(
+      activeProject.cues,
+      16,
+      4000,
+    );
+    if (splitCount === 0) {
+      setNotice('Tất cả dòng phụ đề đã ngắn gọn, không cần tách thêm.');
+      return;
+    }
+
     setSavingCues(true);
     setApiError(null);
     try {
-      let updated: ProjectDetail;
-      let savedCount: number;
-      if (fullReplaceDirtyRef.current) {
-        updated = await apiClient.replaceCues(
-          activeProject._id,
-          activeProject.cues,
-        );
-        savedCount = activeProject.cues.length;
-      } else {
-        const updates = activeProject.cues
-          .filter((cue) => dirtyCueIdsRef.current.has(cue.id))
-          .map((cue) => ({
-            id: cue.id,
-            vi: cue.vi ?? '',
-            startTime: cue.startTime,
-            endTime: cue.endTime,
-            startMs: cue.startMs,
-            endMs: cue.endMs,
-          }));
-        updated = await apiClient.saveCues(activeProject._id, updates);
-        savedCount = updates.length;
-      }
+      const updated = await apiClient.replaceCues(activeProject._id, nextCues);
       setActiveProject(updated);
+      clearCuesDraft(activeProject._id);
       dirtyCueIdsRef.current.clear();
       fullReplaceDirtyRef.current = false;
       setDirtyCount(0);
-      setNotice(`Đã lưu ${savedCount} dòng chỉnh sửa.`);
+      setHasSavedCurrent(!useEditorStyleStore.getState().dirty);
+      setNotice(
+        `Đã tách ${splitCount} đoạn dài thành ${nextCues.length} dòng ngắn. Bấm "Dịch AI" để dịch khớp từng câu!`,
+      );
     } catch (err: unknown) {
-      setApiError(err instanceof Error ? err.message : 'Lưu phụ đề thất bại.');
+      setApiError(err instanceof Error ? err.message : 'Tách câu tự động thất bại.');
+    } finally {
+      setSavingCues(false);
+    }
+  };
+
+  const handleSaveCues = async () => {
+    if (!activeProject) return;
+    const hasCueChanges = dirtyCueIdsRef.current.size > 0;
+    const hasStyleChanges = useEditorStyleStore.getState().dirty;
+
+    if (!hasCueChanges && !hasStyleChanges) {
+      setHasSavedCurrent(true);
+      setNotice('Không có thay đổi mới — tất cả đã được lưu.');
+      return;
+    }
+
+    setSavingCues(true);
+    setApiError(null);
+    try {
+      let updated: ProjectDetail = activeProject;
+      let savedCueCount = 0;
+
+      if (hasCueChanges) {
+        if (fullReplaceDirtyRef.current) {
+          updated = await apiClient.replaceCues(
+            activeProject._id,
+            activeProject.cues,
+          );
+          savedCueCount = activeProject.cues.length;
+        } else {
+          const updates = activeProject.cues
+            .filter((cue) => dirtyCueIdsRef.current.has(cue.id))
+            .map((cue) => ({
+              id: cue.id,
+              vi: cue.vi ?? '',
+              startTime: cue.startTime,
+              endTime: cue.endTime,
+              startMs: cue.startMs,
+              endMs: cue.endMs,
+            }));
+          updated = await apiClient.saveCues(activeProject._id, updates);
+          savedCueCount = updates.length;
+        }
+        clearCuesDraft(activeProject._id);
+        dirtyCueIdsRef.current.clear();
+        fullReplaceDirtyRef.current = false;
+        setDirtyCount(0);
+      }
+
+      if (hasStyleChanges) {
+        const snapshot = useEditorStyleStore.getState().getSnapshot();
+        updated = await apiClient.updateProjectMeta(activeProject._id, {
+          studioConfig: snapshot,
+        });
+        useEditorStyleStore.getState().markSaved();
+      }
+
+      setActiveProject(updated);
+      setHasSavedCurrent(true);
+
+      if (hasCueChanges && hasStyleChanges) {
+        setNotice(`Đã lưu ${savedCueCount} dòng phụ đề và cấu hình giao diện.`);
+      } else if (hasStyleChanges) {
+        setNotice('Đã lưu cấu hình giao diện & hiệu ứng lên server.');
+      } else {
+        setNotice(`Đã lưu ${savedCueCount} dòng chỉnh sửa.`);
+      }
+    } catch (err: unknown) {
+      setApiError(err instanceof Error ? err.message : 'Lưu thay đổi thất bại.');
     } finally {
       setSavingCues(false);
     }
@@ -577,7 +852,7 @@ export function SubtitleStudio() {
     [activeProject, byokKeys.geminiApiKey],
   );
 
-  // Instant client-side QA linter with O(1) lookup Map
+  // Live QA linter
   const liveIssues = useMemo(
     () => (activeProject ? lintSubtitlesClient(activeProject.cues) : []),
     [activeProject],
@@ -598,202 +873,339 @@ export function SubtitleStudio() {
     return { errors, warnings, total: liveIssues.length };
   }, [liveIssues]);
 
-  const filteredCues = useMemo(() => {
-    if (!activeProject) return [];
-    const query = deferredSearch.trim().toLowerCase();
-
-    return activeProject.cues.filter((cue) => {
-      const cueIssues = issuesByCueId.get(cue.id);
-      if (qaFilter === 'issues' && (!cueIssues || cueIssues.length === 0)) {
-        return false;
-      }
-      if (
-        qaFilter === 'errors' &&
-        (!cueIssues || !cueIssues.some((i) => i.severity === 'error'))
-      ) {
-        return false;
-      }
-      if (qaFilter === 'untranslated' && cue.vi && cue.vi.trim().length > 0) {
-        return false;
-      }
-      if (query.length === 0) return true;
-      return (
-        String(cue.id).includes(query) ||
-        cue.zh.toLowerCase().includes(query) ||
-        (cue.vi ?? '').toLowerCase().includes(query)
-      );
-    });
-  }, [activeProject, deferredSearch, qaFilter, issuesByCueId]);
-
   const effectiveStatus = liveProgress?.status ?? activeProject?.status ?? 'draft';
   const isTranslating =
     effectiveStatus === 'queued' || effectiveStatus === 'translating';
+  const isHomeView = showVideoHome || !activeProject;
+  const hasByok = Boolean(byokKeys.geminiApiKey || byokKeys.groqApiKey);
+
+  // Auth loading screen
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-surface text-on-surface flex flex-col items-center justify-center gap-4">
+        <BuSubLogo size="lg" />
+        <div className="flex items-center gap-2 text-xs text-on-surface-variant">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />
+          Đang kiểm tra phiên đăng nhập...
+        </div>
+      </div>
+    );
+  }
+
+  // Required Auth gate
+  if (!currentUser) {
+    return (
+      <AuthScreen
+        onAuthenticated={handleAuthenticated}
+        initialNotice={authNotice}
+      />
+    );
+  }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
-      {/* Top Studio Header */}
-      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b bg-background/95 px-4 py-3 backdrop-blur">
-        <div className="flex items-center gap-2.5">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <Subtitles className="size-4" />
-          </div>
-          <div>
-            <h1 className="text-sm font-semibold leading-tight">
-              ZH-VN Subtitle Studio
-            </h1>
-            <p className="text-[11px] text-muted-foreground">
-              Dịch phụ đề theo ngữ cảnh cho Content Creator
-            </p>
-          </div>
+    <div
+      className={
+        isHomeView
+          ? 'min-h-screen flex flex-col bg-surface text-on-surface'
+          : 'h-screen overflow-hidden flex flex-col bg-surface text-on-surface'
+      }
+    >
+      {/* Top BuSub Studio Header */}
+      <header
+        className={`shrink-0 sticky top-0 z-30 bg-surface-low border-b border-outline-variant/60 flex flex-wrap items-center justify-between gap-2 ${
+          isHomeView ? 'px-4 lg:px-5 py-2.5' : 'px-3 py-1.5'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={goToHome}
+            className="text-left cursor-pointer"
+            title="Về trang chủ BuSub"
+          >
+            <BuSubLogo
+              subtitle={
+                isHomeView
+                  ? 'Dịch phụ đề theo ngữ cảnh cho Content Creator'
+                  : `NLE Workspace · ${activeProject?.title ?? ''}`
+              }
+            />
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setSeriesOpen(true)}>
-            <BookOpen className="size-3.5" />
-            Bộ phim
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => setBatchOpen(true)}>
-            <Layers className="size-3.5" />
+        <nav
+          aria-label="Thanh công cụ chính"
+          className="flex flex-wrap items-center gap-2"
+        >
+          <button
+            type="button"
+            onClick={() => setSeriesOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-surface-high px-3 py-1.5 text-xs font-semibold text-on-surface hover:bg-surface-highest transition-colors cursor-pointer"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            Bộ phim ({seriesList.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setBatchOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-surface-high px-3 py-1.5 text-xs font-semibold text-on-surface hover:bg-surface-highest transition-colors cursor-pointer"
+          >
+            <Layers className="h-3.5 w-3.5" />
             Dịch hàng loạt
-          </Button>
-          <Button
-            variant={
-              byokKeys.geminiApiKey || byokKeys.groqApiKey ? 'secondary' : 'outline'
-            }
-            size="sm"
+          </button>
+
+          <button
+            type="button"
             onClick={() => setByokOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-surface-high px-3 py-1.5 text-xs font-semibold text-on-surface hover:bg-surface-highest transition-colors cursor-pointer"
           >
-            <KeyRound className="size-3.5" />
-            {byokKeys.geminiApiKey || byokKeys.groqApiKey
-              ? 'BYOK: Đã gắn'
-              : 'BYOK API Key'}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setUploadOpen(true)}
-          >
-            <UploadCloud className="size-3.5" />
-            Tải sub (.srt/.ass)
-          </Button>
-          <Button size="sm" onClick={() => setShowVideoHome(true)}>
-            <Film className="size-3.5" />
-            Video mới (ASR)
-          </Button>
-        </div>
-      </header>
+            <KeyRound
+              className={`h-3.5 w-3.5 ${hasByok ? 'text-primary' : 'text-on-surface-variant'}`}
+            />
+            {hasByok ? 'BYOK: Đã gắn' : 'BYOK Key'}
+          </button>
 
-      {/* Main Split Workspace */}
-      <div className="grid flex-1 grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)]">
-        {/* Sidebar: Projects List */}
-        <aside className="border-b bg-muted/20 p-3 lg:border-r lg:border-b-0">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Dự án ({projects.length})
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Làm mới danh sách"
-              onClick={() => void loadWorkspace()}
+          {isHomeView ? (
+            <button
+              type="button"
+              onClick={() => setUploadOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-surface-high px-3 py-1.5 text-xs font-semibold text-on-surface hover:bg-surface-highest transition-colors cursor-pointer"
             >
-              <RefreshCw className="size-3.5" />
-            </Button>
-          </div>
-
-          {loadingList ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">
-              Đang tải dự án...
-            </p>
-          ) : projects.length === 0 ? (
-            <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
-              Chưa có file phụ đề nào. Bấm &quot;Tải sub&quot; để bắt đầu.
-            </div>
+              <UploadCloud className="h-3.5 w-3.5" />
+              Tải sub (.srt/.ass)
+            </button>
           ) : (
-            <div className="space-y-1.5">
-              {projects.map((project) => {
-                const isSelected = project._id === selectedId;
-                const statusInfo = STATUS_META[project.status];
-                return (
-                  <div
-                    key={project._id}
-                    className={`group flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
-                      isSelected
-                        ? 'border-primary/40 bg-background shadow-xs'
-                        : 'border-transparent hover:bg-muted/60'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowVideoHome(false);
-                        setSelectedId(project._id);
-                      }}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <div className="truncate text-sm font-medium">
-                        {project.title}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
-                        <Badge variant={statusInfo.variant} className="h-4 px-1.5 text-[10px]">
-                          {statusInfo.label}
-                        </Badge>
-                        <span className="font-mono text-[10px] uppercase text-muted-foreground">
-                          {project.sourceFormat} · {project.encoding}
-                        </span>
-                      </div>
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Xóa ${project.title}`}
-                      className="opacity-0 transition-opacity group-hover:opacity-100"
-                      onClick={() => void handleDeleteProject(project._id)}
-                    >
-                      <Trash2 className="size-3.5 text-muted-foreground" />
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
+            <button
+              type="button"
+              onClick={goToHome}
+              className="inline-flex items-center gap-1.5 rounded-full bg-surface-high px-3 py-1.5 text-xs font-semibold text-on-surface hover:bg-surface-highest transition-colors cursor-pointer"
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              Video mới
+            </button>
           )}
-        </aside>
 
-        {/* Main Editor Area */}
-        <main className="min-w-0 p-4">
-          {apiError ? (
-            <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              <span>{apiError}</span>
+          {!isHomeView && activeProject ? (
+            <>
+              {dirtyCount === 0 && !studioDirty && hasSavedCurrent ? (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full bg-surface-high text-success px-3 py-1.5 text-xs font-semibold"
+                  title="Tất cả phụ đề và tùy chọn giao diện đã được lưu lên server"
+                >
+                  <CloudCheck className="h-3.5 w-3.5" />
+                  Đã lưu
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingCues}
+                  onClick={() => void handleSaveCues()}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+                    dirtyCount > 0 || studioDirty
+                      ? 'bg-primary-container text-on-primary-container hover:opacity-90'
+                      : 'bg-surface-high text-on-surface hover:bg-surface-highest'
+                  }`}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingCues
+                    ? 'Đang lưu...'
+                    : dirtyCount > 0
+                      ? `Lưu (${dirtyCount})`
+                      : 'Lưu'}
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setApiError(null)}
-                className="font-medium underline"
+                onClick={() => setBurnTriggerSeq((s) => s + 1)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer"
               >
-                Đóng
+                <Film className="h-3.5 w-3.5" />
+                Xuất
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={goToHome}
+              className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              Video mới (ASR)
+            </button>
+          )}
+
+          {/* Account Avatar Menu */}
+          <UserAvatarMenu
+            user={currentUser}
+            hasByok={hasByok}
+            onOpenByok={() => setByokOpen(true)}
+            onSignOut={() => handleSignOut()}
+            onCacheCleared={() => {
+              setVideoFilesByProject({});
+              setNotice('Đã gỡ toàn bộ video cache trên trình duyệt.');
+            }}
+          />
+        </nav>
+      </header>
+
+      {/* Slim inline progress strip only while translating */}
+      {liveProgress && !isHomeView && isTranslating ? (
+        <div className="shrink-0 max-w-[1680px] w-full mx-auto px-2.5 pt-1.5">
+          <div className="flex items-center gap-3 rounded-lg bg-surface-container border border-primary/30 px-3 py-1">
+            <span className="text-[11px] font-semibold text-primary shrink-0">
+              Đang dịch nền...
+            </span>
+            <Progress value={liveProgress.percent} className="flex-1 max-w-md" />
+            <span className="font-mono text-[11px] text-on-surface tabular-nums shrink-0">
+              {liveProgress.completedChunks}/{liveProgress.totalChunks} cụm ·{' '}
+              {liveProgress.percent}%
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Floating auto-dismiss toast notifications (top-center) */}
+      {(apiError || notice) ? (
+        <div
+          aria-live="polite"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 max-w-md w-[calc(100vw-2rem)] pointer-events-none"
+        >
+          {apiError ? (
+            <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-coral/80 bg-[#5B1124]/95 backdrop-blur px-4 py-2 text-xs font-medium text-[#FFE4E6] shadow-[0_8px_30px_rgba(251,113,133,0.28)]">
+              <AlertTriangle className="h-4 w-4 text-coral shrink-0" />
+              <span className="leading-snug break-words">{apiError}</span>
+              <button
+                type="button"
+                aria-label="Đóng thông báo lỗi"
+                onClick={() => setApiError(null)}
+                className="rounded-full p-0.5 text-[#FFDADC]/80 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
           ) : null}
 
           {notice ? (
-            <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border bg-muted/60 px-3 py-2 text-xs text-foreground">
-              <span>{notice}</span>
+            <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-primary/80 bg-[#274106]/95 backdrop-blur px-4 py-2 text-xs font-medium text-[#EDFFC2] shadow-[0_8px_30px_rgba(163,230,53,0.28)]">
+              <Info className="h-4 w-4 text-primary shrink-0" />
+              <span className="leading-snug break-words">{notice}</span>
               <button
                 type="button"
+                aria-label="Đóng thông báo"
                 onClick={() => setNotice(null)}
-                className="text-muted-foreground underline"
+                className="rounded-full p-0.5 text-[#D4FF93]/80 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
               >
-                Ẩn
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
           ) : null}
+        </div>
+      ) : null}
 
-          {showVideoHome || !activeProject ? (
-            loadingProject && !showVideoHome ? (
-              <Card className="mx-auto mt-10 max-w-md text-center">
-                <CardContent className="py-10 text-sm text-muted-foreground">
-                  Đang mở dự án...
-                </CardContent>
-              </Card>
+      {/* Main Content Area: Home vs 3-Column NLE Studio */}
+      {isHomeView ? (
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 max-w-[1440px] w-full mx-auto items-start">
+          {/* Left Rail: Projects */}
+          <aside className="lg:col-span-3 rounded-2xl bg-surface-low border border-outline-variant/60 p-3.5 flex flex-col gap-3 lg:min-h-[600px]">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                DỰ ÁN ({projects.length})
+              </h2>
+              <button
+                type="button"
+                aria-label="Làm mới danh sách dự án"
+                onClick={() => void loadWorkspace()}
+                className="h-8 w-8 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {loadingList ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-xs text-on-surface-variant">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                Đang tải...
+              </div>
+            ) : projects.length === 0 ? (
+              <div className="p-5 rounded-xl bg-surface-container border border-dashed border-outline-variant flex flex-col items-center text-center gap-2.5">
+                <div className="h-10 w-10 rounded-full bg-surface-high flex items-center justify-center text-on-surface-variant">
+                  <Video className="h-5 w-5" />
+                </div>
+                <p className="text-xs text-on-surface-variant leading-relaxed">
+                  Chưa có file phụ đề nào. Bấm &quot;Tải sub&quot; hoặc kéo thả
+                  video để bắt đầu.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {projects.map((project) => {
+                  const isSelected = project._id === selectedId && !showVideoHome;
+                  const meta = STATUS_META[project.status];
+                  return (
+                    <div
+                      key={project._id}
+                      className={`group flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition-colors border ${
+                        isSelected
+                          ? 'bg-surface-high border-primary/50'
+                          : 'bg-surface-container border-transparent hover:bg-surface-high'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowVideoHome(false);
+                          setSelectedId(project._id);
+                        }}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <p className="truncate text-sm font-semibold text-on-surface">
+                          {project.title}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${meta.className}`}
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="font-mono text-[10px] uppercase text-on-surface-variant">
+                            {project.sourceFormat} · {project.encoding}
+                          </span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Xóa ${project.title}`}
+                        onClick={() => void handleDeleteProject(project._id)}
+                        className="h-7 w-7 rounded-full text-on-surface-variant hover:text-coral hover:bg-surface-highest opacity-0 group-hover:opacity-100 inline-flex items-center justify-center transition-all cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Mobile sign out */}
+            <button
+              type="button"
+              onClick={() => handleSignOut()}
+              className="mt-auto md:hidden inline-flex items-center justify-center gap-2 rounded-full bg-surface-high py-2 text-xs font-semibold text-on-surface-variant hover:text-coral cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Đăng xuất ({currentUser.email})
+            </button>
+          </aside>
+
+          {/* Main ASR Upload Workspace */}
+          <main className="lg:col-span-9">
+            {loadingProject && !showVideoHome ? (
+              <div className="rounded-2xl bg-surface-low border border-outline-variant/60 p-12 flex items-center justify-center gap-2 text-sm text-on-surface-variant">
+                <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                Đang mở dự án...
+              </div>
             ) : (
               <VideoFirstDropzone
                 seriesList={seriesList}
@@ -804,243 +1216,40 @@ export function SubtitleStudio() {
                 onStartVideoPipeline={handleStartVideoPipeline}
                 onOpenSrtUpload={() => setUploadOpen(true)}
               />
-            )
-          ) : (
-            <div className="space-y-4">
-              {/* Project Action Bar */}
-              <div className="flex flex-col gap-3 rounded-xl border bg-card p-3.5 xl:flex-row xl:items-center xl:justify-between">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate text-base font-semibold">
-                      {activeProject.title}
-                    </h2>
-                    <Badge variant={STATUS_META[effectiveStatus].variant}>
-                      {STATUS_META[effectiveStatus].label}
-                    </Badge>
-                    <Badge variant="outline" className="font-mono text-[11px]">
-                      {activeProject.cues.length} dòng
-                    </Badge>
-                    {qaCounts.total > 0 ? (
-                      <Badge
-                        variant={qaCounts.errors > 0 ? 'destructive' : 'outline'}
-                        className="gap-1 text-[11px]"
-                      >
-                        <AlertTriangle className="size-3" />
-                        {qaCounts.errors} lỗi · {qaCounts.warnings} cảnh báo
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    File gốc: {activeProject.originalFilename} · Bảng mã phát hiện:{' '}
-                    <span className="font-mono">{activeProject.encoding}</span>
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select
-                    value={activeProject.preset}
-                    onValueChange={(value) => {
-                      if (value) {
-                        void handleChangePreset(value as TranslationPresetId);
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="w-48">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(
-                        Object.entries(TRANSLATION_PRESET_LABELS) as Array<
-                          [TranslationPresetId, string]
-                        >
-                      ).map(([id, label]) => (
-                        <SelectItem key={id} value={id}>
-                          {label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-
-                  <Button
-                    size="sm"
-                    disabled={startingTranslation || isTranslating}
-                    onClick={handleStartTranslation}
-                  >
-                    <Play className="size-3.5" />
-                    {isTranslating ? 'Đang dịch...' : 'Dịch AI'}
-                  </Button>
-
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={savingCues || dirtyCount === 0}
-                    onClick={handleSaveCues}
-                  >
-                    <Save className="size-3.5" />
-                    {savingCues
-                      ? 'Đang lưu...'
-                      : dirtyCount > 0
-                        ? `Lưu (${dirtyCount})`
-                        : 'Đã lưu'}
-                  </Button>
-
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    render={
-                      <a
-                        href={apiClient.getExportUrl(activeProject._id, 'srt')}
-                        download
-                      />
-                    }
-                  >
-                    <Download className="size-3.5" />
-                    .SRT
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    render={
-                      <a
-                        href={apiClient.getExportUrl(activeProject._id, 'ass')}
-                        download
-                      />
-                    }
-                  >
-                    <Download className="size-3.5" />
-                    .ASS
-                  </Button>
-                </div>
-              </div>
-
-              {/* Live SSE Progress Bar */}
-              {liveProgress && (isTranslating || liveProgress.percent > 0) ? (
-                <div className="space-y-1.5 rounded-xl border bg-muted/30 p-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium">
-                      {effectiveStatus === 'completed'
-                        ? 'Tiến độ dịch hoàn tất'
-                        : effectiveStatus === 'failed'
-                          ? 'Dịch gặp lỗi'
-                          : 'Đang dịch nền qua BullMQ (SSE realtime)'}
-                    </span>
-                    <span className="font-mono text-muted-foreground">
-                      {liveProgress.completedChunks}/{liveProgress.totalChunks} cụm ·{' '}
-                      {liveProgress.percent}%
-                    </span>
-                  </div>
-                  <Progress value={liveProgress.percent} />
-                </div>
-              ) : null}
-
-              {/* Workspace Tabs */}
-              <Tabs value={activeTab} onValueChange={setActiveTab}>
-                <TabsList>
-                  <TabsTrigger value="studio">
-                    Studio Video (CapCut)
-                  </TabsTrigger>
-                  <TabsTrigger value="editor">
-                    Biên tập song song ({activeProject.cues.length})
-                  </TabsTrigger>
-                  <TabsTrigger value="glossary">
-                    Từ điển & Xưng hô ({activeProject.glossary.length})
-                  </TabsTrigger>
-                </TabsList>
-
-                <TabsContent value="editor" className="mt-3 space-y-3">
-                  {/* Filter & Search Bar */}
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="relative w-full sm:max-w-xs">
-                      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                      <Input
-                        placeholder="Tìm theo #id, chữ Hán, tiếng Việt..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        className="pl-8"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(
-                        [
-                          ['all', 'Tất cả'],
-                          ['issues', `Có cảnh báo (${qaCounts.total})`],
-                          ['errors', `Lỗi nghiêm trọng (${qaCounts.errors})`],
-                          ['untranslated', 'Chưa dịch'],
-                        ] as Array<[QaFilter, string]>
-                      ).map(([filterKey, label]) => (
-                        <Button
-                          key={filterKey}
-                          variant={qaFilter === filterKey ? 'default' : 'outline'}
-                          size="sm"
-                          className="h-7 text-xs"
-                          onClick={() => setQaFilter(filterKey)}
-                        >
-                          {label}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Side-by-side Table */}
-                  <div className="overflow-hidden rounded-xl border bg-card">
-                    <div className="hidden grid-cols-[120px_minmax(0,1fr)_minmax(0,1.25fr)_110px] gap-2 border-b bg-muted/50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground md:grid">
-                      <span>Thời gian</span>
-                      <span>Tiếng Trung gốc</span>
-                      <span>Bản dịch tiếng Việt (QA trực tiếp)</span>
-                      <span className="text-center">AI Rewrite</span>
-                    </div>
-                    {filteredCues.length === 0 ? (
-                      <div className="py-10 text-center text-xs text-muted-foreground">
-                        Không có dòng phụ đề nào khớp bộ lọc.
-                      </div>
-                    ) : (
-                      <div className="max-h-[65vh] overflow-y-auto">
-                        {filteredCues.map((cue) => (
-                          <SubtitleRow
-                            key={cue.id}
-                            cue={cue}
-                            issues={issuesByCueId.get(cue.id) ?? EMPTY_ISSUES}
-                            onChangeVi={handleChangeVi}
-                            onRequestRewrite={handleRequestRewrite}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </TabsContent>
-
-                <TabsContent value="studio" className="mt-3">
-                  <VideoStudio
-                    projectTitle={activeProject.title}
-                    cues={activeProject.cues}
-                    externalVideoFile={videoFilesByProject[activeProject._id] ?? null}
-                    geminiApiKey={byokKeys.geminiApiKey}
-                    onSelectLocalVideo={(file) => {
-                      setVideoFilesByProject((prev) => ({
-                        ...prev,
-                        [activeProject._id]: file,
-                      }));
-                    }}
-                    onReplaceCues={handleReplaceCues}
-                  />
-                </TabsContent>
-
-                <TabsContent value="glossary" className="mt-3">
-                  <GlossaryPanel
-                    key={`${activeProject._id}-${activeProject.glossary.length}-${activeProject.pronounRules.length}`}
-                    glossary={activeProject.glossary}
-                    pronounRules={activeProject.pronounRules}
-                    extracting={extractingGlossary}
-                    saving={savingGlossary}
-                    onExtract={handleExtractGlossary}
-                    onSave={handleSaveGlossary}
-                  />
-                </TabsContent>
-              </Tabs>
-            </div>
-          )}
-        </main>
-      </div>
+            )}
+          </main>
+        </div>
+      ) : (
+        <StudioNleWorkspace
+          project={activeProject}
+          externalVideoFile={videoFilesByProject[activeProject._id] ?? null}
+          geminiApiKey={byokKeys.geminiApiKey}
+          isTranslating={isTranslating}
+          startingTranslation={startingTranslation}
+          savingCues={savingCues}
+          extractingGlossary={extractingGlossary}
+          savingGlossary={savingGlossary}
+          issuesByCueId={issuesByCueId}
+          qaCounts={qaCounts}
+          burnTriggerSeq={burnTriggerSeq}
+          onSelectLocalVideo={(file) => {
+            setVideoFilesByProject((prev) => ({
+              ...prev,
+              [activeProject._id]: file,
+            }));
+            void saveLocalVideoForProject(activeProject._id, file);
+          }}
+          onChangePreset={(preset) => void handleChangePreset(preset)}
+          onStartTranslation={() => void handleStartTranslation()}
+          onAutoSplitLongCues={() => void handleAutoSplitLongCues()}
+          onChangeVi={handleChangeVi}
+          onReplaceCues={handleReplaceCues}
+          onRequestRewrite={(cue) => void handleRequestRewrite(cue)}
+          onExtractGlossary={handleExtractGlossary}
+          onSaveGlossary={handleSaveGlossary}
+          onNotify={(msg) => setNotice(msg)}
+        />
+      )}
 
       {/* Dialogs */}
       <ByokDialog

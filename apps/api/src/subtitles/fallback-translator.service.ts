@@ -145,7 +145,7 @@ export class FallbackTranslatorService {
             headers: {
               Authorization: `Bearer ${apiKey}`,
               'Content-Type': 'application/json',
-              'X-Title': 'ZH-VN Subtitle Studio',
+              'X-Title': 'BuSub',
             },
             body: JSON.stringify({
               model,
@@ -188,9 +188,22 @@ export class FallbackTranslatorService {
       options.onChunkProgress?.(i + 1, chunks.length);
     }
 
-    const mergedCues = cues.map((cue) => {
+    const mergedCues: SubtitleCue[] = cues.map((cue) => {
       const vi = translatedMap.get(cue.id);
-      return vi === undefined ? { ...cue } : { ...cue, vi };
+      const plain: SubtitleCue = {
+        id: cue.id,
+        startTime: cue.startTime,
+        endTime: cue.endTime,
+        startMs: cue.startMs,
+        endMs: cue.endMs,
+        zh: cue.zh,
+      };
+      if (vi !== undefined) {
+        plain.vi = vi;
+      } else if (cue.vi !== undefined) {
+        plain.vi = cue.vi;
+      }
+      return plain;
     });
 
     return {

@@ -3,6 +3,7 @@ import {
   buildTranslationChunks,
   getContextSlice,
   mergeChunkTranslations,
+  stripTrailingSubtitlePunctuation,
 } from './chunk-planner';
 import type { SubtitleCue } from './subtitle.types';
 
@@ -90,5 +91,14 @@ describe('chunk-planner', () => {
 
     expect(result.missingIds).toEqual([1]);
     expect(result.translated.size).toBe(0);
+  });
+
+  it('strips trailing commas and single periods while keeping ?, !, and ellipses', () => {
+    expect(stripTrailingSubtitlePunctuation('Chào bạn,')).toBe('Chào bạn');
+    expect(stripTrailingSubtitlePunctuation('Tôi về rồi.')).toBe('Tôi về rồi');
+    expect(stripTrailingSubtitlePunctuation('Dòng 1,\nDòng 2。')).toBe('Dòng 1\nDòng 2');
+    expect(stripTrailingSubtitlePunctuation('Thật sao?')).toBe('Thật sao?');
+    expect(stripTrailingSubtitlePunctuation('Chạy mau!')).toBe('Chạy mau!');
+    expect(stripTrailingSubtitlePunctuation('Khoan đã...')).toBe('Khoan đã...');
   });
 });

@@ -137,7 +137,7 @@ export function SeriesDialog({
                 }}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue>{TRANSLATION_PRESET_LABELS[preset]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {PRESET_ENTRIES.map(([id, label]) => (

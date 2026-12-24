@@ -74,7 +74,7 @@ export class TranslationProcessor extends WorkerHost {
       ? this.eventsService.consumeEphemeralKey(jobId)
       : undefined;
 
-    const project = await this.projectModel.findById(projectId).exec();
+    const project = await this.projectModel.findById(projectId).lean().exec();
     if (!project) {
       this.logger.warn(`Project "${projectId}" no longer exists for job ${jobId}`);
       return;
@@ -83,7 +83,7 @@ export class TranslationProcessor extends WorkerHost {
     let seriesGlossary: GlossaryEntry[] = [];
     let seriesPronouns: PronounRule[] = [];
     if (project.seriesId) {
-      const series = await this.seriesModel.findById(project.seriesId).exec();
+      const series = await this.seriesModel.findById(project.seriesId).lean().exec();
       if (series) {
         seriesGlossary = series.glossary;
         seriesPronouns = series.pronounRules;
@@ -100,8 +100,8 @@ export class TranslationProcessor extends WorkerHost {
           status: 'translating',
           preset: effectivePreset,
           completedChunks: 0,
-          errorMessage: undefined,
         },
+        $unset: { errorMessage: 1 },
       })
       .exec();
 
@@ -184,8 +184,8 @@ export class TranslationProcessor extends WorkerHost {
             missingIds: result.missingIds,
             completedChunks: result.chunkCount,
             totalChunks: result.chunkCount,
-            errorMessage: undefined,
           },
+          $unset: { errorMessage: 1 },
         })
         .exec();
 

@@ -66,6 +66,21 @@ export interface SeriesItem {
   updatedAt?: string;
 }
 
+import type {
+  BlurBoxConfig,
+  OverlayConfig,
+  SubtitleStyle,
+  VideoEditConfig,
+} from './subtitle-style';
+
+export interface StudioConfigSnapshot {
+  activePresetId: string;
+  style: SubtitleStyle;
+  blurBox: BlurBoxConfig;
+  videoEdit: VideoEditConfig;
+  overlay: OverlayConfig;
+}
+
 export interface ProjectSummary {
   _id: string;
   title: string;
@@ -81,6 +96,7 @@ export interface ProjectSummary {
   missingIds: number[];
   completedChunks: number;
   totalChunks: number;
+  studioConfig?: StudioConfigSnapshot;
   errorMessage?: string;
   updatedAt?: string;
 }
@@ -103,4 +119,17 @@ export interface TranslationProgressEvent {
 export interface RewriteOption {
   style: 'shorter' | 'natural' | 'sino_vietnamese';
   text: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  dailyLineLimit: number;
+  dailyLinesUsed: number;
+  remainingLines?: number;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
 }

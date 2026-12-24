@@ -94,7 +94,11 @@ export function DubbingDialog({ open, onOpenChange, cues }: DubbingDialogProps) 
               }}
             >
               <SelectTrigger className="w-full">
-                <SelectValue />
+                <SelectValue>
+                  {voice === 'vi-VN-NamMinhNeural'
+                    ? 'Nam Minh (Nam — Trầm ấm)'
+                    : 'Hoài My (Nữ — Tự nhiên)'}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="vi-VN-HoaiMyNeural">

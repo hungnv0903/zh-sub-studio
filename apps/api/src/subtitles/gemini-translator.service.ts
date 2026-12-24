@@ -129,7 +129,7 @@ function buildSystemInstruction(
     '1. Chỉ dịch các dòng trong LINES_TO_TRANSLATE. Không dịch lại phần READ_ONLY_CONTEXT.',
     '2. Giữ nguyên chính xác từng trường "id", không bỏ sót dòng, không gộp hay tách id.',
     '3. Nối mạch ý tự nhiên khi một câu tiếng Trung trải dài qua nhiều dòng liên tiếp.',
-    '4. Không để sót chữ Hán trong trường "vi". Giữ tối đa 42 ký tự mỗi dòng khi có thể.',
+    '4. Không để sót chữ Hán trong trường "vi". Dịch ngắn gọn, khớp nhịp đọc nhanh của từng câu; mỗi dòng tối đa 42 ký tự (nếu câu dài hãy chèn "\\n" để tách thành 2 dòng ngắn cân đối). KHÔNG đặt dấu phẩy (,) hoặc dấu chấm đơn (.) ở cuối dòng phụ đề (chỉ giữ ?, !, hoặc ... nếu thực sự cần).',
     '5. Trả về đúng JSON array dạng [{"id": number, "vi": string}].',
     formatGlossarySection(glossary),
     formatPronounSection(pronounRules),
@@ -331,10 +331,20 @@ export class GeminiTranslatorService {
 
     const mergedCues: SubtitleCue[] = cues.map((cue) => {
       const vi = translatedMap.get(cue.id);
-      if (vi === undefined) {
-        return { ...cue };
+      const plain: SubtitleCue = {
+        id: cue.id,
+        startTime: cue.startTime,
+        endTime: cue.endTime,
+        startMs: cue.startMs,
+        endMs: cue.endMs,
+        zh: cue.zh,
+      };
+      if (vi !== undefined) {
+        plain.vi = vi;
+      } else if (cue.vi !== undefined) {
+        plain.vi = cue.vi;
       }
-      return { ...cue, vi };
+      return plain;
     });
 
     return {

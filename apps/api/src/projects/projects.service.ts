@@ -56,6 +56,7 @@ export class ProjectsService {
   async uploadProject(
     file: Express.Multer.File,
     dto: UploadProjectDto,
+    userId?: string,
   ): Promise<ProjectDocument> {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BadRequestException('Subtitle file (.srt or .ass) is required.');
@@ -102,6 +103,7 @@ export class ProjectsService {
     const defaultTitle = file.originalname.replace(/\.(srt|ass)$/i, '');
 
     return this.projectModel.create({
+      userId,
       title: dto.title?.trim() || defaultTitle,
       seriesId: seriesObjectId,
       originalFilename: file.originalname,
@@ -124,6 +126,7 @@ export class ProjectsService {
     dto: UploadProjectDto,
     groqApiKey?: string,
     geminiApiKey?: string,
+    userId?: string,
   ): Promise<ProjectDocument> {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BadRequestException('Compressed audio file is required for ASR.');
@@ -167,6 +170,7 @@ export class ProjectsService {
     const defaultTitle = file.originalname.replace(/\.(mp3|ogg|wav|m4a|flac|opus|webm)$/i, '');
 
     return this.projectModel.create({
+      userId,
       title: dto.title?.trim() || defaultTitle,
       seriesId: seriesObjectId,
       originalFilename: file.originalname,
@@ -184,30 +188,41 @@ export class ProjectsService {
     });
   }
 
-  async findAll() {
+  async findAll(userId?: string) {
+    const filter = userId ? { userId } : {};
     return this.projectModel
-      .find()
+      .find(filter)
       .select('-cues')
       .sort({ updatedAt: -1 })
       .exec();
   }
 
-  async findById(id: string): Promise<ProjectDocument> {
+  async findById(id: string, userId?: string): Promise<ProjectDocument> {
     const project = await this.projectModel.findById(id).exec();
-    if (!project) {
+    if (!project || (userId && project.userId !== userId)) {
       throw new NotFoundException(`Project "${id}" not found.`);
     }
     return project;
   }
 
-  async updateMeta(id: string, dto: UpdateProjectMetaDto): Promise<ProjectDocument> {
+  async updateMeta(
+    id: string,
+    dto: UpdateProjectMetaDto,
+    userId?: string,
+  ): Promise<ProjectDocument> {
+    await this.findById(id, userId);
     const update: Record<string, unknown> = {};
     if (dto.title !== undefined) update.title = dto.title;
     if (dto.preset !== undefined) update.preset = dto.preset;
     if (dto.glossary !== undefined) update.glossary = dto.glossary;
     if (dto.pronounRules !== undefined) update.pronounRules = dto.pronounRules;
+    if (dto.studioConfig !== undefined) update.studioConfig = dto.studioConfig;
     if (dto.seriesId !== undefined) {
-      update.seriesId = new Types.ObjectId(dto.seriesId);
+      const series = await this.seriesModel.findById(dto.seriesId).exec();
+      if (!series || (userId && series.userId !== userId)) {
+        throw new NotFoundException(`Series "${dto.seriesId}" not found.`);
+      }
+      update.seriesId = series._id;
     }
 
     const updated = await this.projectModel
@@ -220,8 +235,15 @@ export class ProjectsService {
     return updated;
   }
 
-  async updateCues(id: string, dto: UpdateCuesDto): Promise<ProjectDocument> {
-    const project = await this.findById(id);
+  async updateCues(
+    id: string,
+    dto: UpdateCuesDto,
+    userId?: string,
+  ): Promise<ProjectDocument> {
+    const project = await this.projectModel.findById(id).lean().exec();
+    if (!project || (userId && project.userId !== userId)) {
+      throw new NotFoundException(`Project "${id}" not found.`);
+    }
     const updateMap = new Map(dto.cues.map((item) => [item.id, item]));
 
     const nextCues = project.cues.map((cue) => {
@@ -230,12 +252,13 @@ export class ProjectsService {
         return cue;
       }
       return {
-        ...cue,
+        id: cue.id,
+        startTime: patch.startTime ?? cue.startTime,
+        endTime: patch.endTime ?? cue.endTime,
+        startMs: patch.startMs ?? cue.startMs,
+        endMs: patch.endMs ?? cue.endMs,
+        zh: cue.zh,
         vi: patch.vi,
-        ...(patch.startTime !== undefined ? { startTime: patch.startTime } : {}),
-        ...(patch.endTime !== undefined ? { endTime: patch.endTime } : {}),
-        ...(patch.startMs !== undefined ? { startMs: patch.startMs } : {}),
-        ...(patch.endMs !== undefined ? { endMs: patch.endMs } : {}),
       };
     });
 
@@ -259,7 +282,12 @@ export class ProjectsService {
     return updated;
   }
 
-  async replaceCues(id: string, dto: ReplaceCuesDto): Promise<ProjectDocument> {
+  async replaceCues(
+    id: string,
+    dto: ReplaceCuesDto,
+    userId?: string,
+  ): Promise<ProjectDocument> {
+    await this.findById(id, userId);
     const lintIssues = lintSubtitles(dto.cues);
     const updated = await this.projectModel
       .findByIdAndUpdate(
@@ -281,7 +309,8 @@ export class ProjectsService {
     return updated;
   }
 
-  async remove(id: string): Promise<{ deleted: true; id: string }> {
+  async remove(id: string, userId?: string): Promise<{ deleted: true; id: string }> {
+    await this.findById(id, userId);
     const deleted = await this.projectModel.findByIdAndDelete(id).exec();
     if (!deleted) {
       throw new NotFoundException(`Project "${id}" not found.`);
@@ -293,8 +322,9 @@ export class ProjectsService {
     id: string,
     dto: ExtractGlossaryDto,
     byokApiKey?: string,
+    userId?: string,
   ): Promise<{ glossary: GlossaryEntry[] }> {
-    const project = await this.findById(id);
+    const project = await this.findById(id, userId);
     let extracted: GlossaryEntry[];
 
     try {
@@ -332,8 +362,9 @@ export class ProjectsService {
     id: string,
     dto: StartTranslationDto,
     byokApiKey?: string,
+    userId?: string,
   ): Promise<{ jobId: string; projectId: string; status: 'queued'; totalChunks: number }> {
-    const project = await this.findById(id);
+    const project = await this.findById(id, userId);
     const totalChunks = Math.ceil(project.cues.length / DEFAULT_CHUNK_SIZE);
     const jobId = randomUUID();
 
@@ -367,8 +398,8 @@ export class ProjectsService {
           lastJobId: jobId,
           totalChunks,
           completedChunks: 0,
-          errorMessage: undefined,
         },
+        $unset: { errorMessage: 1 },
       })
       .exec();
 
@@ -389,7 +420,11 @@ export class ProjectsService {
     };
   }
 
-  async batchTranslate(dto: BatchTranslateDto, byokApiKey?: string) {
+  async batchTranslate(
+    dto: BatchTranslateDto,
+    byokApiKey?: string,
+    userId?: string,
+  ) {
     const results = [];
     for (const projectId of dto.projectIds) {
       results.push(
@@ -397,6 +432,7 @@ export class ProjectsService {
           projectId,
           { preset: dto.preset, model: dto.model },
           byokApiKey,
+          userId,
         ),
       );
     }
@@ -408,8 +444,12 @@ export class ProjectsService {
     cueId: number,
     dto: RewriteCueDto,
     byokApiKey?: string,
+    userId?: string,
   ): Promise<{ cueId: number; options: RewriteOption[] }> {
-    const project = await this.findById(projectId);
+    const project = await this.projectModel.findById(projectId).lean().exec();
+    if (!project || (userId && project.userId !== userId)) {
+      throw new NotFoundException(`Project "${projectId}" not found.`);
+    }
     const targetIndex = project.cues.findIndex((cue) => cue.id === cueId);
     if (targetIndex === -1) {
       throw new NotFoundException(`Cue ${cueId} not found in project "${projectId}".`);
@@ -444,8 +484,9 @@ export class ProjectsService {
   async exportSubtitle(
     id: string,
     format: 'srt' | 'ass',
+    userId?: string,
   ): Promise<{ filename: string; content: string }> {
-    const project = await this.findById(id);
+    const project = await this.findById(id, userId);
     const safeBaseName = project.title.replace(/[^\w\-. ]+/g, '_').trim() || 'subtitle';
 
     if (format === 'ass') {

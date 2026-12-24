@@ -1,4 +1,4 @@
-# Tiến độ dự án — ZH-VN Context Subtitle Studio
+# Tiến độ dự án — BuSub (ZH-VN Context Subtitle Studio)
 
 > Nhật ký theo dõi tiến độ triển khai theo ngày (`YYYY-MM-DD`). Cập nhật mỗi khi hoàn thành một giai đoạn hoặc lát cắt (slice).
 
@@ -13,6 +13,7 @@
 | Giai đoạn 4 (Slice 4A–4C) | Chuyển đổi **Video-first**: Groq Whisper ASR, tách audio trình duyệt, Cover Box mặc định 20% đáy (Blur/Solid), 4 công cụ dựng cơ bản | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 5 (Slice 5A–5D) | Fallback OpenRouter `:free`, hiệu ứng `Fade`/`Pop-in`/`Karaoke` + `*từ khóa*` + phím tắt, Hardsub OCR Vision, Docker production | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 6 (Slice 6A–6D) | Fallback ASR `gemini-transcribe-1` (`v1beta`), AI Dubbing (`msedge-tts`), WebCodecs (`mp4-muxer`), Auth & Quota | 🟢 Hoàn thành | `2026-12-24` |
+| Đợt hoàn thiện **BuSub** | Đổi tên + logo **BuSub**, giao diện tối theo `design/`, bắt buộc Auth, NLE 1 màn hình, Hybrid GPU Export, Theater Preview & đồng bộ `studioConfig` | 🟢 Hoàn thành | `2026-12-25` |
 
 ---
 
@@ -197,3 +198,49 @@
 - `mp4-muxer@5.2.2` báo deprecated (đã có `Mediabunny` thay thế nếu sau này cần nâng cấp muxer kèm track audio cho WebCodecs).
 - `WebCodecs` hiện xuất luồng H.264 tốc độ cao (không kèm mux audio); dùng `ffmpeg.wasm` khi cần xuất đầy đủ cả hình lẫn tiếng.
 - Đã hoàn tất toàn bộ các giai đoạn trong bản kế hoạch (**Giai đoạn 0 → 6**). Sẵn sàng chạy thử thực tế và tối ưu theo phản hồi của Creator!
+
+#### Cập nhật sau Giai đoạn 6 — Sửa lỗi thực tế & Thiết kế lại **BuSub** + Bắt buộc Đăng nhập/Đăng ký
+- [x] **Sửa lỗi phát video & lưu bản dịch thực tế:**
+  - Khắc phục `NotSupportedError` dưới React 19 Strict Mode trong `video-studio.tsx` bằng cách quản lý cặp `URL.createObjectURL` / `URL.revokeObjectURL` trong cùng `useEffect`.
+  - Khắc phục mất trường `vi` khi spread Mongoose subdocument trong `translation.processor.ts`, `projects.service.ts` (`.lean()` + `$unset: { errorMessage: 1 }`), `gemini-translator.service.ts`, và `fallback-translator.service.ts`.
+  - Cải tiến tách cue ngắn 3 lớp: `asr-normalizer.ts` + `asr-normalizer.test.ts` (5 tests: `splitLongSegment`, `normalizeWhisperWords`, `clampOverlappingCues`), bật `timestamp_granularities: ['word', 'segment']` cho Groq Whisper, siết ngưỡng `gemini-asr-fallback.ts`, prompt dịch ngắn gọn 1–2 dòng, `autoSplitLongCues()` & nút `Tách tự động`, `textarea` tự giãn dòng.
+- [x] **Bắt buộc Đăng nhập / Đăng ký (`apps/api` + `apps/web`):**
+  - Thêm `AuthGuard` (`Authorization: Bearer <token>` và `?token=<jwt>` cho SSE/export) và đánh dấu `AuthModule` `@Global()`.
+  - Gắn `@UseGuards(AuthGuard)` lên `ProjectsController`, `SeriesController`, `OcrController`, `DubbingController`; gắn `userId` và kiểm tra quyền sở hữu trên toàn bộ thao tác `projects` (`upload`, `fromAudio`, `findAll`, `findById`, `updateMeta`, `updateCues`, `replaceCues`, `remove`, `extractGlossary`, `queueTranslation`, `batchTranslate`, `rewriteCue`, `exportSubtitle`) và `series`.
+  - Sinh và cấu hình `AUTH_SECRET` cục bộ trong `apps/api/.env` (không commit).
+  - Thêm `auth-storage.ts`, cập nhật `api-client.ts` (Bearer header, `?token=` cho SSE/export, tự động đăng xuất khi gặp `401`), và tạo màn hình bắt buộc `auth-screen.tsx` (`Đăng nhập` / `Đăng ký` chuẩn giao diện tối/lime **BuSub**).
+- [x] **Thay đổi thương hiệu & Giao diện theo `design/`:**
+  - Đổi tên toàn bộ `"ZH-VN Subtitle Studio"` → **`"BuSub"`** trong `apps/web/src/` và `apps/api/src/` (`ass-parser.ts`, `fallback-translator.service.ts`, `subtitle-style.ts`, `layout.tsx`, header).
+  - Thiết kế logo SVG riêng `busub-logo.tsx` (khối vuông bo góc `#A3E635` + wordmark `BuSub` font `Space Grotesk`).
+  - Áp dụng trọn bộ design tokens từ `design/home/desktop.html` & `design/studio/desktop.html` (`#111317` dark graphite, `#A3E635` lime, `#38BDF8` sky Safe Zone, `#FB7185` coral, font `Space Grotesk` / `Geist` / `Geist Mono`) trong `globals.css` & `layout.tsx`.
+  - Thiết kế lại `video-first-dropzone.tsx` (3 bước pipeline pills + dropzone `#0C0E12` + form 3 cột), `waveform-timeline.tsx` (dock timeline tối + thanh công cụ `Tách dòng`, `Gộp dòng kế`, `Thêm dòng`, `Sửa chồng mốc`), `studio-nle-workspace.tsx` (bố cục 3 cột NLE + Safe Zone toggle + Inspector 4 tab `Preset` / `Che sub` / `Kiểu chữ` / `Lồng tiếng` + xuất nhanh `.SRT`/`.ASS`/`MP3`), và `subtitle-studio.tsx` (cổng Auth + Home 2 cột + header BuSub + nút `Xuất Burn-in MP4`).
+
+#### Kết quả kiểm chứng BuSub & Auth
+- `npm --prefix apps/api test` → **PASS** (14/14 test files, **59/59 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- Smoke-test API live (`http://127.0.0.1:4000`): `GET /health` (**200**), `/projects` · `/series` · `/ocr/extract-frames` · `/dubbing/voices` không token (**401**), `POST /auth/register` (**201**), `GET /auth/me` (**200**), `GET /projects` có token (**200**), `POST /auth/login` (**201**)
+- Smoke-test Web (`http://127.0.0.1:3000`): **200 OK**, chứa `BuSub`
+
+### 2026-12-25
+**Mục tiêu:** Hoàn thiện trải nghiệm biên tập NLE, xuất video Hybrid GPU tốc độ cao và xem trước thành phẩm.
+
+#### Hoàn thành
+- [x] **Sửa xuất phụ đề tiếng Việt & tăng tốc xuất video:**
+  - Đóng gói font `apps/web/public/fonts/BeVietnamPro-Bold.ttf` + tự đọc tên font nội bộ (`nameId = 1`) để `libass` trong `ffmpeg.wasm` luôn vẽ đầy đủ dấu tiếng Việt.
+  - Sửa 2 lỗi `mp4-muxer` (`colorSpace` null & `duration` null/undefined) bằng `addVideoChunkRaw(...)` kèm profile fallback `VideoEncoder.isConfigSupported`.
+  - Triển khai chế độ mặc định **`Hybrid (GPU + Audio)`** (WebCodecs bitrate thích ứng `9 Mbps` ở 1080p / `5.5 Mbps` ở 720p + `ffmpeg.wasm -c:v copy` ghép audio gốc ~0.5–1s) và tối ưu `ffmpeg.wasm` thuần sang `-preset ultrafast -crf 20`.
+  - Thiết kế lại modal **`Xuất Video MP4`** rộng thoáng hơn, kèm **xem lại thành phẩm `<video controls>`** ngay trong modal và nút **`Xuất thử 10s`**.
+- [x] **Lưu trữ cục bộ & đồng bộ `studioConfig` lên MongoDB:**
+  - Thêm `local-media-store.ts` (IndexedDB, giới hạn LRU tối đa 5 video gần nhất) + hiển thị dung lượng & nút **`Gỡ video cache`** trong `UserAvatarMenu`.
+  - Thêm trường `studioConfig` trên `Project` (`apps/api`) và đồng bộ **toàn bộ tùy chọn bên phải** (preset, cỡ chữ, màu, Blur/Solid, trim, tỷ lệ, âm lượng, tiêu đề, logo, Undo/Redo) vào cùng nút **`Lưu` / `Đã lưu`** cạnh nút **`Xuất`**.
+  - Ghi nhớ dự án đang mở (ở yên trang Home nếu F5 tại Home) và giữ nguyên cỡ chữ khi đổi Preset.
+- [x] **Nâng cấp UX Studio NLE 1 màn hình:**
+  - Khóa Studio trong `h-screen overflow-hidden`; thu gọn timeline sóng âm (`36px`), thanh cuộn Shadow DOM mảnh và nhãn region `10px` cắt `...` trên 1 dòng.
+  - Sửa phụ đề click trực tiếp từng dòng (bỏ card sửa rời); nút **`Bỏ , . cuối`** + tự động bỏ dấu `,`/`.` cuối khi dịch mới (`chunk-planner.ts` + tests).
+  - Thêm **tự động xuống dòng theo khung hình & cỡ chữ** (`wrapSubtitleLines`) đồng bộ Canvas preview và `.ASS` export.
+  - Thêm **8 tay cầm kéo kích thước** (4 cạnh + 4 góc) cho hộp che Blur/Solid, **tự động focus & cuộn theo video (`Theo video`)**, **thanh kéo chia độ rộng** giữa cột Kịch bản & khung Video (`localStorage`), và nút **`Xem lớn` (Theater Preview)** sạch khung chỉnh sửa.
+  - Sửa `SelectValue` hiển thị rõ nhãn tiếng Việt (`Douyin / Giải trí`), thay email trên navbar bằng `UserAvatarMenu`, đổi thông báo sang toast nổi `top-center` tự ẩn, đưa 4 ô chọn màu lên 1 hàng dạng swatch vuông.
+
+#### Kết quả kiểm chứng
+- `apps/api`: `tsc --noEmit` & `nest build` **PASS** (API live trên `:4000`).
+- `apps/web`: `tsc --noEmit` & `eslint` trên các file cập nhật **PASS (0 lỗi, 0 cảnh báo)**; font `/fonts/BeVietnamPro-Bold.ttf` phục vụ `200 OK`.

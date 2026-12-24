@@ -11,8 +11,9 @@ export class SeriesService {
     private readonly seriesModel: Model<SeriesDocument>,
   ) {}
 
-  async create(dto: CreateSeriesDto): Promise<SeriesDocument> {
+  async create(dto: CreateSeriesDto, userId?: string): Promise<SeriesDocument> {
     return this.seriesModel.create({
+      userId,
       title: dto.title,
       preset: dto.preset ?? 'xianxia_costume',
       glossary: dto.glossary ?? [],
@@ -20,21 +21,27 @@ export class SeriesService {
     });
   }
 
-  async findAll(): Promise<SeriesDocument[]> {
-    return this.seriesModel.find().sort({ updatedAt: -1 }).exec();
+  async findAll(userId?: string): Promise<SeriesDocument[]> {
+    const filter = userId ? { userId } : {};
+    return this.seriesModel.find(filter).sort({ updatedAt: -1 }).exec();
   }
 
-  async findById(id: string): Promise<SeriesDocument> {
+  async findById(id: string, userId?: string): Promise<SeriesDocument> {
     const doc = await this.seriesModel.findById(id).exec();
-    if (!doc) {
+    if (!doc || (userId && doc.userId !== userId)) {
       throw new NotFoundException(`Series "${id}" not found.`);
     }
     return doc;
   }
 
-  async update(id: string, dto: UpdateSeriesDto): Promise<SeriesDocument> {
+  async update(
+    id: string,
+    dto: UpdateSeriesDto,
+    userId?: string,
+  ): Promise<SeriesDocument> {
+    const filter = userId ? { _id: id, userId } : { _id: id };
     const updated = await this.seriesModel
-      .findByIdAndUpdate(id, { $set: dto }, { new: true, runValidators: true })
+      .findOneAndUpdate(filter, { $set: dto }, { new: true, runValidators: true })
       .exec();
 
     if (!updated) {
@@ -43,8 +50,12 @@ export class SeriesService {
     return updated;
   }
 
-  async remove(id: string): Promise<{ deleted: true; id: string }> {
-    const deleted = await this.seriesModel.findByIdAndDelete(id).exec();
+  async remove(
+    id: string,
+    userId?: string,
+  ): Promise<{ deleted: true; id: string }> {
+    const filter = userId ? { _id: id, userId } : { _id: id };
+    const deleted = await this.seriesModel.findOneAndDelete(filter).exec();
     if (!deleted) {
       throw new NotFoundException(`Series "${id}" not found.`);
     }

@@ -147,7 +147,7 @@ export function UploadDialog({
                 }}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue>{TRANSLATION_PRESET_LABELS[preset]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {PRESET_ENTRIES.map(([id, label]) => (
@@ -166,7 +166,12 @@ export function UploadDialog({
                 onValueChange={(value) => setSeriesId(value ?? 'none')}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue>
+                    {seriesId === 'none'
+                      ? 'Không gắn bộ phim'
+                      : (seriesList.find((s) => s._id === seriesId)?.title ??
+                        'Không gắn bộ phim')}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">Không gắn bộ phim</SelectItem>

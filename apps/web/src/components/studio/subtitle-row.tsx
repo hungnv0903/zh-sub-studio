@@ -1,6 +1,6 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { AlertTriangle, Sparkles } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,8 +27,19 @@ export const SubtitleRow = memo(function SubtitleRow({
   onChangeVi,
   onRequestRewrite,
 }: SubtitleRowProps) {
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const hasError = issues.some((i) => i.severity === 'error');
   const hasWarning = issues.some((i) => i.severity === 'warning');
+
+  const viValue = cue.vi ?? '';
+
+  // Auto-grow textarea height so long wrapped Vietnamese lines are never clipped
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(36, el.scrollHeight)}px`;
+  }, [viValue]);
 
   const rowHighlight = hasError
     ? 'bg-destructive/5 border-l-2 border-l-destructive'
@@ -52,11 +63,12 @@ export const SubtitleRow = memo(function SubtitleRow({
 
       <div className="space-y-1.5">
         <textarea
-          rows={Math.max(1, (cue.vi ?? '').split('\n').length)}
-          value={cue.vi ?? ''}
+          ref={textareaRef}
+          rows={1}
+          value={viValue}
           placeholder="Chưa có bản dịch..."
           onChange={(e) => onChangeVi(cue.id, e.target.value)}
-          className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-1.5 text-[13px] leading-relaxed outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="w-full resize-none overflow-hidden rounded-md border border-input bg-background px-2.5 py-1.5 text-[13px] leading-relaxed outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
         />
         {issues.length > 0 ? (
           <div className="flex flex-wrap gap-1">
