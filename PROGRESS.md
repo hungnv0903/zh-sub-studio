@@ -335,6 +335,8 @@
 - [x] **Sửa triệt để lỗi tiếng gốc vọt to khi giọng thuyết minh nghỉ giữa câu gốc (Union-Speech Auto-Ducking):**
   - Thêm `computeDuckedIntervals` & `isTimeInDuckedIntervals` trong `apps/web/src/lib/dubbing-engine.ts`: hợp nhất vùng thoại của **cả sub gốc (`cues`) lẫn giọng AI (`dubPlan`)**, nối liền các khoảng nghỉ ngắn `< 2s`, đảm bảo tiếng gốc không bao giờ vọt to khi giọng Việt đọc xong sớm hơn người nói gốc.
   - Thêm `buildFfmpegDuckingVolumeFilter` trong `apps/web/src/lib/subtitle-style.ts` và truyền `duckedIntervals` từ `studio-nle-workspace.tsx` → `video-burn-in-dialog.tsx` để đồng bộ **100% xem trước và xuất MP4** (thay `sidechaincompress` phản ứng muộn bằng đường bao âm lượng mượt `280ms` chính xác theo vùng thoại).
+- [x] **Bộ nhận diện Favicon chuyên nghiệp cho BuSub:**
+  - Tạo trọn bộ icon đồng nhất với logo **BuSub** (bo góc squircle gradient xanh lá `#A3E635` + khung phim & chữ `B.` đậm `#121F00`): `apps/web/src/app/icon.svg` (vector sắc nét), `apps/web/src/app/favicon.ico` (đa kích thước `16×16` / `32×32` / `48×48`), `apps/web/src/app/apple-icon.png` (`180×180`), kèm `viewport.themeColor: "#111317"` trong `apps/web/src/app/layout.tsx`.
 
 #### Kết quả kiểm chứng
 - `apps/web`: `eslint` (9 files cập nhật), `tsc --noEmit`, và **`next build` production** → **PASS (0 lỗi, 0 cảnh báo)**.

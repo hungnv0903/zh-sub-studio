@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Space_Grotesk } from "next/font/google";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./globals.css";
@@ -21,10 +21,14 @@ const geistMono = Geist_Mono({
   weight: ["500"],
 });
 
+export const viewport: Viewport = {
+  themeColor: "#111317",
+};
+
 export const metadata: Metadata = {
-  title: "BuSub — Studio Dịch Phụ Đề Video Trung → Việt",
+  title: "BuSub — Studio Dịch Phụ Đề & Lồng Tiếng Video AI",
   description:
-    "BuSub: Tự động tách lời, dịch phụ đề Trung – Việt theo ngữ cảnh, che hardsub gốc và xuất MP4 trực tiếp trên trình duyệt cho Content Creator.",
+    "BuSub: Tự động tách lời, dịch phụ đề Trung – Việt theo ngữ cảnh, lồng tiếng AI miễn phí, che hardsub gốc và xuất MP4 trực tiếp trên trình duyệt cho Content Creator.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
