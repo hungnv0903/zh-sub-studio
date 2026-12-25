@@ -41,6 +41,7 @@ import {
   resolveOutputDimensions,
   type BlurBoxConfig,
   type DubbingConfig,
+  type FfmpegDuckedInterval,
   type OverlayConfig,
   type SubtitleStyle,
   type VideoEditConfig,
@@ -66,6 +67,7 @@ interface VideoBurnInDialogProps {
   logoFile: File | null;
   dubbingBlob?: Blob | null;
   dubbingConfig?: DubbingConfig;
+  duckedIntervals?: FfmpegDuckedInterval[];
   videoWidth: number;
   videoHeight: number;
   projectTitle: string;
@@ -169,6 +171,7 @@ export function VideoBurnInDialog({
   logoFile,
   dubbingBlob,
   dubbingConfig,
+  duckedIntervals,
   videoWidth,
   videoHeight,
   projectTitle,
@@ -559,6 +562,7 @@ export function VideoBurnInDialog({
           videoEdit: effectiveVideoEdit,
           dubbingName: includeDubbing ? dubInputName : undefined,
           dubbingConfig: includeDubbing ? dubbingConfig : undefined,
+          duckedIntervals: includeDubbing ? duckedIntervals : undefined,
         });
 
         let exitCode = await ffmpeg.exec(muxArgs);
@@ -698,6 +702,7 @@ export function VideoBurnInDialog({
         logoName,
         dubbingName: includeDubbing ? dubInputName : undefined,
         dubbingConfig: includeDubbing ? dubbingConfig : undefined,
+        duckedIntervals: includeDubbing ? duckedIntervals : undefined,
         videoWidth,
         videoHeight,
         fontsDir,

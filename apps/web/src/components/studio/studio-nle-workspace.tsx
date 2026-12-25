@@ -63,8 +63,10 @@ import {
   cleanSubtitleForDubbing,
   composeMasterDubbingWav,
   computeCueDubbingPlan,
+  computeDuckedIntervals,
   computeDubbingCueHash,
   getDubbingBaseSpeedMultiplier,
+  isTimeInDuckedIntervals,
   MAX_AUTO_FIT_SPEED,
   synthesizeProjectDubbing,
   synthesizeSingleCueDubbing,
@@ -568,10 +570,13 @@ export function StudioNleWorkspace({
   }, [cues, dubClips, dubbing.voiceId, dubbing.ratePercent, dubbing.pitchHz]);
 
   const hasDubbingTrack = dubMasterBlob !== null && dubPlan.length > 0;
-  // Look-ahead (320ms before speech) + hold (700ms after speech) prevents original
-  // audio from spiking at sentence starts or pumping up during short pauses.
-  const isDuckingAtMs = (ms: number) =>
-    dubPlan.some((item) => ms >= item.startMs - 320 && ms <= item.endMs + 700);
+  // Union of original subtitle cues + AI dubbing clips with 2s gap bridging so
+  // original audio stays smoothly ducked even when Vietnamese narration finishes
+  // before the original speaker stops talking.
+  const duckedIntervals = useMemo(
+    () => computeDuckedIntervals(cues, dubPlan),
+    [cues, dubPlan],
+  );
 
   // Sync volume onto <video> and <audio> (static / seek / non-ducking modes)
   useEffect(() => {
@@ -594,9 +599,7 @@ export function StudioNleWorkspace({
           videoEl.muted = false;
           if (!playing) {
             const nowMs = Math.round(videoEl.currentTime * 1000);
-            const ducked = dubPlan.some(
-              (item) => nowMs >= item.startMs - 320 && nowMs <= item.endMs + 700,
-            );
+            const ducked = isTimeInDuckedIntervals(duckedIntervals, nowMs);
             const targetVol = ducked
               ? dubbing.originalVolume
               : videoEdit.volume;
@@ -621,15 +624,14 @@ export function StudioNleWorkspace({
     dubbing.audioMode,
     dubbing.originalVolume,
     dubbing.dubVolume,
-    dubPlan,
+    duckedIntervals,
     hasDubbingTrack,
     dubMasterUrl,
     currentTimeMs,
     playing,
   ]);
 
-  // 60fps smooth look-ahead Auto-Ducking ramp during active playback
-  // (eliminates the ~250ms HTML5 `timeupdate` lag that caused volume spikes at sentence starts)
+  // 60fps smooth union-speech Auto-Ducking ramp during active playback
   useEffect(() => {
     if (
       !playing ||
@@ -650,7 +652,7 @@ export function StudioNleWorkspace({
         const dtMs = Math.min(60, Math.max(4, ts - lastTs));
         lastTs = ts;
         const nowMs = videoEl.currentTime * 1000;
-        const shouldDuck = isDuckingAtMs(nowMs);
+        const shouldDuck = isTimeInDuckedIntervals(duckedIntervals, nowMs);
         const target = Math.min(
           1,
           Math.max(0, shouldDuck ? dubbing.originalVolume : videoEdit.volume),
@@ -658,8 +660,8 @@ export function StudioNleWorkspace({
         const current = videoEl.volume;
         const diff = target - current;
         if (Math.abs(diff) > 0.004) {
-          // Fast smooth duck-down (~90ms), gentle rise-up (~400ms)
-          const tauMs = diff < 0 ? 90 : 400;
+          // Fast smooth duck-down (~90ms), very gentle rise-up (~500ms) only on long silent breaks
+          const tauMs = diff < 0 ? 90 : 500;
           const alpha = Math.min(1, dtMs / tauMs);
           videoEl.volume = Math.min(1, Math.max(0, current + diff * alpha));
         } else if (current !== target) {
@@ -671,7 +673,6 @@ export function StudioNleWorkspace({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     playing,
     videoEdit.muted,
@@ -680,7 +681,7 @@ export function StudioNleWorkspace({
     dubbing.audioMode,
     dubbing.originalVolume,
     hasDubbingTrack,
-    dubPlan,
+    duckedIntervals,
   ]);
 
   // Pause/resume dubbing audio immediately if toggled mid-playback
@@ -3282,6 +3283,7 @@ export function StudioNleWorkspace({
         logoFile={logoFile}
         dubbingBlob={dubMasterBlob}
         dubbingConfig={dubbing}
+        duckedIntervals={duckedIntervals}
         videoWidth={videoMeta.width}
         videoHeight={videoMeta.height}
         projectTitle={project.title}

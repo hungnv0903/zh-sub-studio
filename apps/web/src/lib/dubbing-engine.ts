@@ -38,6 +38,75 @@ export interface CueDubbingPlanItem {
   overflowMs: number;
 }
 
+export interface DuckedInterval {
+  startMs: number;
+  endMs: number;
+}
+
+/**
+ * Computes merged speech-active intervals from the UNION of original subtitle cues
+ * (when the original speaker is talking) and Vietnamese AI dubbing clips (when AI
+ * narration is playing), bridging short gaps (< 2s) so original audio NEVER spikes
+ * back to 100% when AI dubbing finishes slightly before the original speaker.
+ */
+export function computeDuckedIntervals(
+  cues: SubtitleCue[],
+  dubPlan: CueDubbingPlanItem[],
+  options?: {
+    padBeforeMs?: number;
+    padAfterMs?: number;
+    mergeGapMs?: number;
+  },
+): DuckedInterval[] {
+  const padBeforeMs = options?.padBeforeMs ?? 350;
+  const padAfterMs = options?.padAfterMs ?? 750;
+  const mergeGapMs = options?.mergeGapMs ?? 2_000;
+
+  const raw: DuckedInterval[] = [];
+
+  for (const cue of cues) {
+    const startMs = Math.max(0, cue.startMs - padBeforeMs);
+    const endMs = Math.max(cue.startMs + 200, cue.endMs) + padAfterMs;
+    raw.push({ startMs, endMs });
+  }
+
+  for (const item of dubPlan) {
+    const startMs = Math.max(0, item.startMs - padBeforeMs);
+    const endMs = Math.max(item.startMs + 200, item.endMs) + padAfterMs;
+    raw.push({ startMs, endMs });
+  }
+
+  if (raw.length === 0) return [];
+  raw.sort((a, b) => a.startMs - b.startMs);
+
+  const merged: DuckedInterval[] = [{ ...raw[0]! }];
+  for (let i = 1; i < raw.length; i++) {
+    const curr = raw[i]!;
+    const last = merged[merged.length - 1]!;
+    if (curr.startMs <= last.endMs + mergeGapMs) {
+      if (curr.endMs > last.endMs) {
+        last.endMs = curr.endMs;
+      }
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+
+  return merged;
+}
+
+export function isTimeInDuckedIntervals(
+  intervals: DuckedInterval[],
+  ms: number,
+): boolean {
+  for (let i = 0; i < intervals.length; i++) {
+    const iv = intervals[i]!;
+    if (ms < iv.startMs) return false;
+    if (ms <= iv.endMs) return true;
+  }
+  return false;
+}
+
 export function cleanSubtitleForDubbing(text: string): string {
   return text
     .replace(/\*([^*]+)\*/g, '$1')

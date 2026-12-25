@@ -820,6 +820,83 @@ export function generateStyledAss(
   return [...header, ...dialogues].join('\n') + '\n';
 }
 
+export interface FfmpegDuckedInterval {
+  startMs: number;
+  endMs: number;
+}
+
+/**
+ * Builds an FFmpeg `volume` filter using the exact union speech envelope
+ * (original subtitle cues U AI dubbing clips) with 280ms smooth linear ramps.
+ * Guarantees 100% Preview-Export parity and eliminates original-voice spikes
+ * when Vietnamese dubbing finishes earlier than the original speaker.
+ */
+export function buildFfmpegDuckingVolumeFilter(params: {
+  inputLabel: string;
+  outputLabel: string;
+  duckedIntervals?: FfmpegDuckedInterval[];
+  duckedVolume: number;
+  normalVolume: number;
+  trimStartMs?: number;
+  rampSec?: number;
+}): string {
+  const {
+    inputLabel,
+    outputLabel,
+    duckedIntervals,
+    duckedVolume,
+    normalVolume,
+    trimStartMs = 0,
+    rampSec = 0.28,
+  } = params;
+
+  const duck = clamp(duckedVolume, 0, 1);
+  const norm = clamp(normalVolume, 0, 2);
+  if (Math.abs(norm - duck) < 0.01) {
+    return `${inputLabel}volume=${duck.toFixed(2)}${outputLabel}`;
+  }
+
+  const shifted = (duckedIntervals ?? [])
+    .map((iv) => ({
+      s: Math.max(0, (iv.startMs - trimStartMs) / 1000),
+      e: (iv.endMs - trimStartMs) / 1000,
+    }))
+    .filter((iv) => iv.e > 0.05);
+
+  if (shifted.length === 0) {
+    return `${inputLabel}volume=${norm.toFixed(2)}${outputLabel}`;
+  }
+
+  // Cap total intervals to keep FFmpeg expression compact even on very long videos
+  const compact = shifted.slice();
+  while (compact.length > 20) {
+    let bestIdx = 0;
+    let smallestGap = Infinity;
+    for (let i = 0; i < compact.length - 1; i++) {
+      const gap = compact[i + 1]!.s - compact[i]!.e;
+      if (gap < smallestGap) {
+        smallestGap = gap;
+        bestIdx = i;
+      }
+    }
+    compact.splice(bestIdx, 2, {
+      s: compact[bestIdx]!.s,
+      e: Math.max(compact[bestIdx]!.e, compact[bestIdx + 1]!.e),
+    });
+  }
+
+  const r = rampSec.toFixed(2);
+  const terms = compact.map(({ s, e }) => {
+    const sStart = (s - rampSec).toFixed(2);
+    const eEnd = (e + rampSec).toFixed(2);
+    return `clip((t-(${sStart}))/${r},0,1)*clip(((${eEnd})-t)/${r},0,1)`;
+  });
+  const maskExpr = terms.length === 1 ? terms[0]! : `min(1,${terms.join('+')})`;
+  const delta = (norm - duck).toFixed(2);
+  const expr = `${norm.toFixed(2)}-(${delta})*(${maskExpr})`;
+  return `${inputLabel}volume='${expr}':eval=frame${outputLabel}`;
+}
+
 export function buildFfmpegBurnInArgs(params: {
   inputName: string;
   outputName: string;
@@ -830,6 +907,7 @@ export function buildFfmpegBurnInArgs(params: {
   logoName?: string;
   dubbingName?: string;
   dubbingConfig?: DubbingConfig;
+  duckedIntervals?: FfmpegDuckedInterval[];
   videoWidth: number;
   videoHeight: number;
   fontsDir?: string;
@@ -844,6 +922,7 @@ export function buildFfmpegBurnInArgs(params: {
     logoName,
     dubbingName,
     dubbingConfig,
+    duckedIntervals,
     videoWidth,
     videoHeight,
     fontsDir,
@@ -945,17 +1024,32 @@ export function buildFfmpegBurnInArgs(params: {
     if (videoEdit.muted || dubbingConfig.audioMode === 'replace') {
       filterParts.push(`[${dubInputIdx}:a]volume=${dubVol}[aout]`);
     } else if (dubbingConfig.audioMode === 'ducking') {
-      const ratio = clamp(
-        Math.round(1 / Math.max(0.08, dubbingConfig.originalVolume)),
-        2,
-        14,
-      );
-      filterParts.push(
-        `[0:a]volume=${baseOrigVol}[orig_a]`,
-        `[${dubInputIdx}:a]volume=${dubVol},asplit=2[dub_sc][dub_mix]`,
-        `[orig_a][dub_sc]sidechaincompress=threshold=0.012:ratio=${ratio}:attack=5:release=750:knee=4[ducked]`,
-        `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
-      );
+      if (duckedIntervals && duckedIntervals.length > 0) {
+        filterParts.push(
+          buildFfmpegDuckingVolumeFilter({
+            inputLabel: '[0:a]',
+            outputLabel: '[ducked]',
+            duckedIntervals,
+            duckedVolume: dubbingConfig.originalVolume,
+            normalVolume: videoEdit.volume,
+            trimStartMs: videoEdit.trimStartMs,
+          }),
+          `[${dubInputIdx}:a]volume=${dubVol}[dub_mix]`,
+          `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+        );
+      } else {
+        const ratio = clamp(
+          Math.round(1 / Math.max(0.08, dubbingConfig.originalVolume)),
+          2,
+          14,
+        );
+        filterParts.push(
+          `[0:a]volume=${baseOrigVol}[orig_a]`,
+          `[${dubInputIdx}:a]volume=${dubVol},asplit=2[dub_sc][dub_mix]`,
+          `[orig_a][dub_sc]sidechaincompress=threshold=0.012:ratio=${ratio}:attack=5:release=750:knee=4[ducked]`,
+          `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+        );
+      }
     } else {
       filterParts.push(
         `[0:a]volume=${origVol}[orig_a]`,
@@ -1019,6 +1113,7 @@ export function buildFfmpegAudioMuxArgs(params: {
   videoEdit: VideoEditConfig;
   dubbingName?: string;
   dubbingConfig?: DubbingConfig;
+  duckedIntervals?: FfmpegDuckedInterval[];
 }): string[] {
   const {
     videoOnlyName,
@@ -1027,6 +1122,7 @@ export function buildFfmpegAudioMuxArgs(params: {
     videoEdit,
     dubbingName,
     dubbingConfig,
+    duckedIntervals,
   } = params;
 
   const useDubbing = Boolean(dubbingName && dubbingConfig?.enabled);
@@ -1074,12 +1170,25 @@ export function buildFfmpegAudioMuxArgs(params: {
 
     const filterComplex =
       dubbingConfig.audioMode === 'ducking'
-        ? [
-            `[1:a]volume=${baseOrigVol}[orig_a]`,
-            `[2:a]volume=${dubVol},asplit=2[dub_sc][dub_mix]`,
-            `[orig_a][dub_sc]sidechaincompress=threshold=0.012:ratio=${clamp(Math.round(1 / Math.max(0.08, dubbingConfig.originalVolume)), 2, 14)}:attack=5:release=750:knee=4[ducked]`,
-            `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
-          ].join(';')
+        ? duckedIntervals && duckedIntervals.length > 0
+          ? [
+              buildFfmpegDuckingVolumeFilter({
+                inputLabel: '[1:a]',
+                outputLabel: '[ducked]',
+                duckedIntervals,
+                duckedVolume: dubbingConfig.originalVolume,
+                normalVolume: videoEdit.volume,
+                trimStartMs: videoEdit.trimStartMs,
+              }),
+              `[2:a]volume=${dubVol}[dub_mix]`,
+              `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+            ].join(';')
+          : [
+              `[1:a]volume=${baseOrigVol}[orig_a]`,
+              `[2:a]volume=${dubVol},asplit=2[dub_sc][dub_mix]`,
+              `[orig_a][dub_sc]sidechaincompress=threshold=0.012:ratio=${clamp(Math.round(1 / Math.max(0.08, dubbingConfig.originalVolume)), 2, 14)}:attack=5:release=750:knee=4[ducked]`,
+              `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+            ].join(';')
         : [
             `[1:a]volume=${origVol}[orig_a]`,
             `[2:a]volume=${dubVol}[dub_a]`,

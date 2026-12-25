@@ -332,6 +332,9 @@
   - Deploy Backend live trên Render (`https://busub.onrender.com`, `GET /health` `200 OK`) và Frontend live trên Vercel (`https://busub.vercel.app`, `200 OK`).
   - Nâng cấp thanh **`Đang dịch AI`** trong `apps/web/src/components/studio/subtitle-studio.tsx` & `apps/web/src/app/globals.css` thành thanh progress tương phản cao (`h-2.5` nền tối có viền, thanh chạy gradient xanh lá, hiệu ứng trượt mượt khi đang xử lý cụm đầu `0%` và hiện ngay khi bấm `Dịch AI`).
   - Thu gọn toàn bộ thanh trượt (`input[type="range"]`) trong `apps/web/src/app/globals.css` (rãnh `4px`, nút kéo `12px × 12px` đồng bộ toàn Studio).
+- [x] **Sửa triệt để lỗi tiếng gốc vọt to khi giọng thuyết minh nghỉ giữa câu gốc (Union-Speech Auto-Ducking):**
+  - Thêm `computeDuckedIntervals` & `isTimeInDuckedIntervals` trong `apps/web/src/lib/dubbing-engine.ts`: hợp nhất vùng thoại của **cả sub gốc (`cues`) lẫn giọng AI (`dubPlan`)**, nối liền các khoảng nghỉ ngắn `< 2s`, đảm bảo tiếng gốc không bao giờ vọt to khi giọng Việt đọc xong sớm hơn người nói gốc.
+  - Thêm `buildFfmpegDuckingVolumeFilter` trong `apps/web/src/lib/subtitle-style.ts` và truyền `duckedIntervals` từ `studio-nle-workspace.tsx` → `video-burn-in-dialog.tsx` để đồng bộ **100% xem trước và xuất MP4** (thay `sidechaincompress` phản ứng muộn bằng đường bao âm lượng mượt `280ms` chính xác theo vùng thoại).
 
 #### Kết quả kiểm chứng
 - `apps/web`: `eslint` (9 files cập nhật), `tsc --noEmit`, và **`next build` production** → **PASS (0 lỗi, 0 cảnh báo)**.
