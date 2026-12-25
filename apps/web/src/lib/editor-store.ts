@@ -95,6 +95,7 @@ interface StudioStyleState extends Required<StudioConfigSnapshot> {
   markDirty: () => void;
   markSaved: () => void;
   clearProjectDraft: (projectId: string) => void;
+  applyTemplateSnapshot: (snapshot: StudioConfigSnapshot) => void;
   setPreset: (presetId: string) => void;
   updateStyle: (patch: Partial<SubtitleStyle>) => void;
   updateBlurBox: (patch: Partial<BlurBoxConfig>) => void;
@@ -157,6 +158,22 @@ export const useEditorStyleStore = create<StudioStyleState>()(
       },
       clearProjectDraft: (projectId) => {
         clearDraft(projectId);
+      },
+      applyTemplateSnapshot: (snapshot) => {
+        set((state) => {
+          const merged = mergeSnapshot(snapshot);
+          // Preserve current video's trim range so applying a channel template never clips a new video
+          const next: Required<StudioConfigSnapshot> = {
+            ...merged,
+            videoEdit: {
+              ...merged.videoEdit,
+              trimStartMs: state.videoEdit.trimStartMs,
+              trimEndMs: state.videoEdit.trimEndMs,
+            },
+          };
+          writeDraft(state.projectId, next);
+          return { ...next, dirty: true };
+        });
       },
       setPreset: (presetId) => {
         const preset = STYLE_PRESETS.find((p) => p.id === presetId);

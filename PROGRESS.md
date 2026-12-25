@@ -15,6 +15,8 @@
 | Giai đoạn 6 (Slice 6A–6D) | Fallback ASR `gemini-transcribe-1` (`v1beta`), AI Dubbing (`msedge-tts`), WebCodecs (`mp4-muxer`), Auth & Quota | 🟢 Hoàn thành | `2026-12-24` |
 | Đợt hoàn thiện **BuSub** | Đổi tên + logo **BuSub**, giao diện tối theo `design/`, bắt buộc Auth, NLE 1 màn hình, Hybrid GPU Export, Theater Preview & đồng bộ `studioConfig` | 🟢 Hoàn thành | `2026-12-25` |
 | Đợt hoàn thiện **Lồng tiếng AI & Xuất bản YouTube** | Lồng tiếng AI miễn phí (Edge-TTS + Chị Google + WSOLA giữ tông + Smart-Flow + Auto-Ducking 60fps), Timeline 2 tầng kiểu CapCut, Cache MP4 đã xuất & YouTube SEO Generator | 🟢 Hoàn thành | `2026-12-25` |
+| Đợt hoàn thiện **Creator Workflow (Slice 1–4)** | Tìm & Thay thế hàng loạt (`Ctrl+H`), Mẫu kênh (Brand Kit + Logo), Tạo Ảnh bìa Thumbnail 1 chạm (tab 3 modal Xuất) & Thư viện Dự án nâng cao | 🟢 Hoàn thành | `2026-12-26` |
+| Giai đoạn mở rộng (**S1–S2 & D4**) | Đăng trực tiếp **YouTube (Shorts/Video)** & **Facebook Fanpage Reels**, Lồng tiếng AI đa nhân vật / cao cấp (chi tiết tại `docs/ke_hoach_mo_rong.md`) | ⏳ Kế hoạch | — |
 
 ---
 
@@ -304,3 +306,30 @@
 - `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
 - `apps/web`: `tsc --noEmit` & `eslint` (toàn bộ các file cập nhật) → **PASS** (0 lỗi, 0 cảnh báo)
 - Smoke-test live: API `:4000` (`GET /health` `200`, `POST /projects/:id/youtube-metadata` đã nạp route, `/dubbing/voices` & `/dubbing/synthesize` `201`), Web `:3000` (`200 OK`).
+
+### 2026-12-26
+**Mục tiêu:** Hoàn thiện 4 tính năng tăng tốc quy trình Creator (Slice 1 → 4) và lập kế hoạch mở rộng `docs/ke_hoach_mo_rong.md`.
+
+#### Hoàn thành
+- [x] **Lập kế hoạch mở rộng (`docs/ke_hoach_mo_rong.md`):** Ghi nhận lộ trình giai đoạn sau gồm Đăng trực tiếp YouTube (S1), Facebook Fanpage Reels (S2), Lồng tiếng đa nhân vật (D4) và Nhạc nền tùy chọn (BGM).
+- [x] **Slice 1 — Tìm & Thay thế hàng loạt (Find & Replace):**
+  - Thêm `countMatchesInCues` & `replaceInCues` trong `apps/web/src/lib/subtitle-time.ts` (thoát ký tự regex an toàn, xử lý literal `$`).
+  - Bổ sung thanh **Thay thế** (`Ctrl+H`) trong `apps/web/src/components/studio/studio-nle-workspace.tsx` với đếm số khớp thời gian thực, tùy chọn phân biệt hoa/thường (`Aa`), **Thay tất cả** và nút **Hoàn tác thay thế**.
+- [x] **Slice 2 — Lưu Mẫu Kênh (Channel Brand Kit / Template):**
+  - Tạo `apps/web/src/lib/channel-template-store.ts` (IndexedDB `busub-channel-templates` lưu trọn bộ `StudioConfigSnapshot` kèm file **Logo kênh**), thêm `applyTemplateSnapshot` vào `apps/web/src/lib/editor-store.ts` (giữ nguyên đoạn Trim của video mới).
+  - Bổ sung mục **Mẫu kênh** ngay đầu tab *Preset* ở cột phải Studio: lưu mẫu hiện tại & áp dụng 1 chạm cho video mới.
+- [x] **Slice 3 — Tạo Ảnh Bìa (Thumbnail / Cover) ngay trong Modal Xuất:**
+  - Tạo `apps/web/src/components/studio/thumbnail-creator-tab.tsx` và tích hợp làm tab thứ 3 (**`Ảnh bìa`**) trong `apps/web/src/components/studio/video-burn-in-dialog.tsx`.
+  - Chụp khung hình cục bộ bằng thanh tua video, tự điền tiêu đề từ tab *SEO YouTube*, hỗ trợ che sub gốc, chèn Logo watermark, 3 tỷ lệ (`16:9` `1280×720`, `9:16` `1080×1920`, `1:1` `1080×1080`), 3 phong cách chữ bìa nổi bật và tải `.JPG` trực tiếp.
+- [x] **Slice 4 — Nâng cấp Trang Chủ (Thư viện Dự án):**
+  - Thêm `listCachedProjectFlags()` (đọc khóa IndexedDB không tốn I/O) trong `apps/web/src/lib/local-media-store.ts`.
+  - Tạo `apps/web/src/components/studio/project-library-panel.tsx` và tích hợp vào `apps/web/src/components/studio/subtitle-studio.tsx`: tìm kiếm theo tên, lọc theo trạng thái (`Tất cả`/`Đã dịch`/`Chưa xong`) và Bộ phim (`Series`), **đổi tên dự án trực tiếp**, tự tạo ảnh thu nhỏ từ video cục bộ và hiển thị badge **`Lồng tiếng`**, **`MP4`**, **`SEO`**.
+
+- [x] **Chuẩn bị hạ tầng Production cho Vercel + Render + MongoDB Atlas + Upstash Redis:**
+  - Nâng cấp `apps/api/src/main.ts` (CORS hỗ trợ danh sách nhiều domain / wildcard `*.vercel.app`, giới hạn body `10mb` cho OCR frames, lắng nghe `0.0.0.0` cho Render health check) và `apps/api/src/app.module.ts` (`maxRetriesPerRequest: null`, `enableReadyCheck: false` tương thích Upstash `rediss://`).
+  - Tạo Blueprint `render.yaml` triển khai 2 chạm cho `apps/api`, bổ sung `AUTH_SECRET` / `DAILY_LINE_LIMIT` vào `docker-compose.prod.yml` và viết tài liệu triển khai `docs/deploy_vercel_render.md`.
+
+#### Kết quả kiểm chứng
+- `apps/web`: `eslint` (9 files cập nhật), `tsc --noEmit`, và **`next build` production** → **PASS (0 lỗi, 0 cảnh báo)**.
+- `apps/api`: `tsc --noEmit`, `nest build`, và `vitest` (**15/15 files · 66/66 tests**) → **PASS**.
+- Unit check `countMatchesInCues` / `replaceInCues` → **PASS**; Web live `200 OK` tại http://localhost:3000.

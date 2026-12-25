@@ -382,6 +382,67 @@ export async function deleteExportCacheForProject(
   }
 }
 
+export interface CachedProjectFlags {
+  videoIds: Set<string>;
+  dubbingIds: Set<string>;
+  exportIds: Set<string>;
+}
+
+/**
+ * Reads only IndexedDB keys (zero blob I/O) so the Home Project Library can
+ * display instant badges for local video, AI dubbing, and cached MP4 exports.
+ */
+export async function listCachedProjectFlags(): Promise<CachedProjectFlags> {
+  const empty: CachedProjectFlags = {
+    videoIds: new Set(),
+    dubbingIds: new Set(),
+    exportIds: new Set(),
+  };
+  const db = await openMediaDb();
+  if (!db) return empty;
+  try {
+    const stores = [VIDEO_STORE_NAME, DUBBING_STORE_NAME, EXPORT_STORE_NAME].filter(
+      (name) => db.objectStoreNames.contains(name),
+    );
+    if (stores.length === 0) return empty;
+
+    return await new Promise<CachedProjectFlags>((resolve) => {
+      const result: CachedProjectFlags = {
+        videoIds: new Set(),
+        dubbingIds: new Set(),
+        exportIds: new Set(),
+      };
+      const tx = db.transaction(stores, 'readonly');
+
+      if (stores.includes(VIDEO_STORE_NAME)) {
+        const req = tx.objectStore(VIDEO_STORE_NAME).getAllKeys();
+        req.onsuccess = () => {
+          for (const key of req.result ?? []) result.videoIds.add(String(key));
+        };
+      }
+      if (stores.includes(DUBBING_STORE_NAME)) {
+        const req = tx.objectStore(DUBBING_STORE_NAME).getAllKeys();
+        req.onsuccess = () => {
+          for (const key of req.result ?? []) result.dubbingIds.add(String(key));
+        };
+      }
+      if (stores.includes(EXPORT_STORE_NAME)) {
+        const req = tx.objectStore(EXPORT_STORE_NAME).getAllKeys();
+        req.onsuccess = () => {
+          for (const key of req.result ?? []) result.exportIds.add(String(key));
+        };
+      }
+
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => resolve(result);
+    });
+  } catch {
+    return empty;
+  } finally {
+    db.close();
+  }
+}
+
 export async function getLocalMediaUsage(): Promise<LocalMediaUsage> {
   const db = await openMediaDb();
   if (!db) return { count: 0, totalBytes: 0 };

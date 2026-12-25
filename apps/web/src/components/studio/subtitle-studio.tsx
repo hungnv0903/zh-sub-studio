@@ -16,13 +16,9 @@ import {
   KeyRound,
   Layers,
   Loader2,
-  LogOut,
   PlusCircle,
-  RefreshCw,
   Save,
-  Trash2,
   UploadCloud,
-  Video,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -137,6 +133,7 @@ import { AuthScreen } from './auth-screen';
 import { BatchTranslateDialog } from './batch-translate-dialog';
 import { BuSubLogo } from './busub-logo';
 import { ByokDialog } from './byok-dialog';
+import { ProjectLibraryPanel } from './project-library-panel';
 import { RewriteDialog } from './rewrite-dialog';
 import { SeriesDialog } from './series-dialog';
 import { StudioNleWorkspace } from './studio-nle-workspace';
@@ -752,6 +749,26 @@ export function SubtitleStudio() {
     }
   };
 
+  const handleRenameProject = async (projectId: string, newTitle: string) => {
+    setApiError(null);
+    try {
+      const updated = await apiClient.updateProjectMeta(projectId, {
+        title: newTitle,
+      });
+      setProjects((prev) =>
+        prev.map((item) =>
+          item._id === projectId ? { ...item, title: updated.title } : item,
+        ),
+      );
+      setActiveProject((prev) =>
+        prev && prev._id === projectId ? { ...prev, title: updated.title } : prev,
+      );
+      setNotice(`Đã đổi tên dự án thành "${updated.title}".`);
+    } catch (err: unknown) {
+      setApiError(err instanceof Error ? err.message : 'Đổi tên dự án thất bại.');
+    }
+  };
+
   const handleRequestExport = () => {
     if (dirtyCount > 0 || studioDirty) {
       setSaveBeforeExportOpen(true);
@@ -1135,100 +1152,27 @@ export function SubtitleStudio() {
       {/* Main Content Area: Home vs 3-Column NLE Studio */}
       {isHomeView ? (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 max-w-[1440px] w-full mx-auto items-start">
-          {/* Left Rail: Projects */}
-          <aside className="lg:col-span-3 rounded-2xl bg-surface-low border border-outline-variant/60 p-3.5 flex flex-col gap-3 lg:min-h-[600px]">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                DỰ ÁN ({projects.length})
-              </h2>
-              <button
-                type="button"
-                aria-label="Làm mới danh sách dự án"
-                onClick={() => void loadWorkspace()}
-                className="h-8 w-8 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {loadingList ? (
-              <div className="py-10 flex items-center justify-center gap-2 text-xs text-on-surface-variant">
-                <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                Đang tải...
-              </div>
-            ) : projects.length === 0 ? (
-              <div className="p-5 rounded-xl bg-surface-container border border-dashed border-outline-variant flex flex-col items-center text-center gap-2.5">
-                <div className="h-10 w-10 rounded-full bg-surface-high flex items-center justify-center text-on-surface-variant">
-                  <Video className="h-5 w-5" />
-                </div>
-                <p className="text-xs text-on-surface-variant leading-relaxed">
-                  Chưa có file phụ đề nào. Bấm &quot;Tải sub&quot; hoặc kéo thả
-                  video để bắt đầu.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {projects.map((project) => {
-                  const isSelected = project._id === selectedId && !showVideoHome;
-                  const meta = STATUS_META[project.status];
-                  return (
-                    <div
-                      key={project._id}
-                      className={`group flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition-colors border ${
-                        isSelected
-                          ? 'bg-surface-high border-primary/50'
-                          : 'bg-surface-container border-transparent hover:bg-surface-high'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowVideoHome(false);
-                          setSelectedId(project._id);
-                        }}
-                        className="min-w-0 flex-1 text-left cursor-pointer"
-                      >
-                        <p className="truncate text-sm font-semibold text-on-surface">
-                          {project.title}
-                        </p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${meta.className}`}
-                          >
-                            {meta.label}
-                          </span>
-                          <span className="font-mono text-[10px] uppercase text-on-surface-variant">
-                            {project.sourceFormat} · {project.encoding}
-                          </span>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Xóa ${project.title}`}
-                        onClick={() => void handleDeleteProject(project._id)}
-                        className="h-7 w-7 rounded-full text-on-surface-variant hover:text-coral hover:bg-surface-highest opacity-0 group-hover:opacity-100 inline-flex items-center justify-center transition-all cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Mobile sign out */}
-            <button
-              type="button"
-              onClick={() => handleSignOut()}
-              className="mt-auto md:hidden inline-flex items-center justify-center gap-2 rounded-full bg-surface-high py-2 text-xs font-semibold text-on-surface-variant hover:text-coral cursor-pointer"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Đăng xuất ({currentUser.email})
-            </button>
-          </aside>
+          {/* Left Rail: Upgraded Project Library */}
+          <ProjectLibraryPanel
+            projects={projects}
+            seriesList={seriesList}
+            selectedId={selectedId}
+            showVideoHome={showVideoHome}
+            loadingList={loadingList}
+            userEmail={currentUser.email}
+            statusMeta={STATUS_META}
+            onRefresh={() => void loadWorkspace()}
+            onSelectProject={(projectId) => {
+              setShowVideoHome(false);
+              setSelectedId(projectId);
+            }}
+            onRenameProject={handleRenameProject}
+            onDeleteProject={handleDeleteProject}
+            onSignOut={() => handleSignOut()}
+          />
 
           {/* Main ASR Upload Workspace */}
-          <main className="lg:col-span-9">
+          <main className="lg:col-span-8">
             {loadingProject && !showVideoHome ? (
               <div className="rounded-2xl bg-surface-low border border-outline-variant/60 p-12 flex items-center justify-center gap-2 text-sm text-on-surface-variant">
                 <Loader2 className="h-4 w-4 animate-spin text-primary" />

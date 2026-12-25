@@ -24,6 +24,8 @@ services:
       CORS_ORIGIN: "${CORS_ORIGIN:-http://localhost:3000}"
       MONGODB_URI: "mongodb://mongo:27017/zh_sub_studio"
       REDIS_URL: "redis://redis:6379"
+      AUTH_SECRET: "${AUTH_SECRET:?Set a strong AUTH_SECRET}"
+      DAILY_LINE_LIMIT: "${DAILY_LINE_LIMIT:-1500}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-helium}"
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"

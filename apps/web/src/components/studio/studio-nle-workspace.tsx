@@ -10,6 +10,8 @@ import {
 import {
   AlertTriangle,
   Blend,
+  Bookmark,
+  BookmarkPlus,
   Crop,
   Download,
   Eraser,
@@ -26,6 +28,7 @@ import {
   Play,
   Redo2,
   RefreshCw,
+  Replace,
   RotateCcw,
   ScanText,
   Scissors,
@@ -50,6 +53,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { apiClient } from '@/lib/api-client';
+import {
+  deleteChannelTemplate,
+  listChannelTemplates,
+  saveChannelTemplate,
+  type ChannelTemplateRecord,
+} from '@/lib/channel-template-store';
 import {
   cleanSubtitleForDubbing,
   composeMasterDubbingWav,
@@ -82,9 +91,11 @@ import {
   addCueAfter,
   clampOverlapsClient,
   cleanCuesTrailingPunctuation,
+  countMatchesInCues,
   findActiveCue,
   mergeCueWithNext,
   msToSrtTime,
+  replaceInCues,
   splitCueAtTime,
   updateCueTiming,
 } from '@/lib/subtitle-time';
@@ -271,6 +282,14 @@ export function StudioNleWorkspace({
   const [qaFilter, setQaFilter] = useState<QaFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearch = useDeferredValue(searchQuery);
+  const [showReplaceBar, setShowReplaceBar] = useState(false);
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [replaceCaseSensitive, setReplaceCaseSensitive] = useState(false);
+  const [lastReplaceUndo, setLastReplaceUndo] = useState<{
+    prevCues: SubtitleCue[];
+    changedIds: number[];
+  } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [showSafeZone, setShowSafeZone] = useState(false);
   const [autoFollowPlayback, setAutoFollowPlayback] = useState(true);
   const [theaterMode, setTheaterMode] = useState(false);
@@ -325,6 +344,50 @@ export function StudioNleWorkspace({
   });
   const [dubError, setDubError] = useState<string | null>(null);
   const [regeneratingCueId, setRegeneratingCueId] = useState<number | null>(null);
+
+  // Channel Brand Kit templates (stored client-side in IndexedDB including Logo file)
+  const [channelTemplates, setChannelTemplates] = useState<ChannelTemplateRecord[]>([]);
+  const [showSaveTemplate, setShowSaveTemplate] = useState(false);
+  const [templateNameDraft, setTemplateNameDraft] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    void listChannelTemplates().then((items) => {
+      if (!cancelled) setChannelTemplates(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSaveChannelTemplate = async () => {
+    const clean = templateNameDraft.trim();
+    if (!clean) return;
+    const snapshot = useEditorStyleStore.getState().getSnapshot();
+    const saved = await saveChannelTemplate({
+      name: clean,
+      snapshot,
+      logoFile,
+    });
+    setChannelTemplates((prev) => [saved, ...prev]);
+    setTemplateNameDraft('');
+    setShowSaveTemplate(false);
+    onNotify(`Đã lưu mẫu kênh "${saved.name}" (gồm style, che sub, lồng tiếng${logoFile ? ' & Logo' : ''}).`);
+  };
+
+  const handleApplyChannelTemplate = (tpl: ChannelTemplateRecord) => {
+    useEditorStyleStore.getState().applyTemplateSnapshot(tpl.snapshot);
+    if (tpl.logoFile) {
+      setLogoFile(tpl.logoFile);
+    }
+    onNotify(`Đã áp dụng mẫu kênh "${tpl.name}". Bấm "Lưu" để lưu vào dự án.`);
+  };
+
+  const handleDeleteChannelTemplate = async (id: string, name: string) => {
+    await deleteChannelTemplate(id);
+    setChannelTemplates((prev) => prev.filter((t) => t.id !== id));
+    onNotify(`Đã xóa mẫu kênh "${name}".`);
+  };
 
   const activeVideoFile = externalVideoFile ?? localVideoFile;
 
@@ -730,6 +793,14 @@ export function StudioNleWorkspace({
         e.preventDefault();
         useEditorStyleStore.temporal.getState().redo();
         useEditorStyleStore.getState().markDirty();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setLeftTab('script');
+        setShowReplaceBar(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
         return;
       }
 
@@ -1273,6 +1344,7 @@ export function StudioNleWorkspace({
                 <div className="relative flex-1 min-w-[130px]">
                   <Search className="pointer-events-none h-3 w-3 text-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
+                    ref={searchInputRef}
                     type="text"
                     placeholder="Tìm #id, ZH, VI..."
                     value={searchQuery}
@@ -1280,6 +1352,20 @@ export function StudioNleWorkspace({
                     className="w-full rounded-full bg-surface-container pl-7 pr-2.5 py-1 text-[11px] text-on-surface placeholder:text-on-surface-variant/60 border-0 focus:outline-none focus:ring-1 focus:ring-primary"
                   />
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowReplaceBar((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    showReplaceBar
+                      ? 'bg-primary-container text-primary border border-primary/40'
+                      : 'bg-surface-high text-on-surface hover:bg-surface-highest border border-transparent'
+                  }`}
+                  title="Tìm & Thay thế hàng loạt trong bản dịch tiếng Việt (Ctrl+H)"
+                >
+                  <Replace className="h-3 w-3" />
+                  Thay thế
+                </button>
 
                 <button
                   type="button"
@@ -1350,6 +1436,122 @@ export function StudioNleWorkspace({
                   </button>
                 ))}
               </div>
+
+              {/* Inline Find & Replace Bar (Ctrl+H) */}
+              {showReplaceBar ? (() => {
+                const matchStats = countMatchesInCues(
+                  cues,
+                  searchQuery,
+                  replaceCaseSensitive,
+                );
+                return (
+                  <div className="rounded-xl border border-outline-variant/80 bg-surface-container/90 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="Thay bằng (trong lời thoại tiếng Việt)..."
+                        value={replaceQuery}
+                        onChange={(e) => setReplaceQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && searchQuery && matchStats.totalMatches > 0) {
+                            e.preventDefault();
+                            const res = replaceInCues(
+                              cues,
+                              searchQuery,
+                              replaceQuery,
+                              replaceCaseSensitive,
+                            );
+                            if (res.changedIds.length > 0) {
+                              setLastReplaceUndo({
+                                prevCues: cues,
+                                changedIds: res.changedIds,
+                              });
+                              onReplaceCues(res.cues, res.changedIds);
+                              onNotify(
+                                `Đã thay ${res.totalReplacements} vị trí ở ${res.changedIds.length} dòng. Bấm "Lưu" để ghi lên server.`,
+                              );
+                            }
+                          }
+                        }}
+                        className="flex-1 min-w-0 rounded-lg bg-surface-lowest px-2.5 py-1 text-[11px] text-on-surface placeholder:text-on-surface-variant/60 border border-outline-variant/60 focus:outline-none focus:border-primary"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setReplaceCaseSensitive((v) => !v)}
+                        title="Phân biệt chữ HOA / thường"
+                        className={`h-6 px-2 rounded-lg font-mono text-[10px] font-bold transition-colors cursor-pointer ${
+                          replaceCaseSensitive
+                            ? 'bg-primary text-primary-foreground'
+                            : 'bg-surface-high text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        Aa
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!searchQuery || matchStats.totalMatches === 0 || savingCues || isTranslating}
+                        onClick={() => {
+                          const res = replaceInCues(
+                            cues,
+                            searchQuery,
+                            replaceQuery,
+                            replaceCaseSensitive,
+                          );
+                          if (res.changedIds.length === 0) {
+                            onNotify('Không tìm thấy vị trí nào khớp để thay thế.');
+                            return;
+                          }
+                          setLastReplaceUndo({
+                            prevCues: cues,
+                            changedIds: res.changedIds,
+                          });
+                          onReplaceCues(res.cues, res.changedIds);
+                          onNotify(
+                            `Đã thay ${res.totalReplacements} vị trí ở ${res.changedIds.length} dòng. Bấm "Lưu" để ghi lên server.`,
+                          );
+                        }}
+                        className="shrink-0 rounded-lg bg-primary px-2.5 py-1 text-[10px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                      >
+                        Thay tất cả
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Đóng thanh thay thế"
+                        onClick={() => setShowReplaceBar(false)}
+                        className="h-6 w-6 rounded-lg bg-surface-high text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-on-surface-variant">
+                      <span>
+                        {searchQuery
+                          ? matchStats.totalMatches > 0
+                            ? `Khớp ${matchStats.totalMatches} vị trí ở ${matchStats.matchedCues} dòng tiếng Việt`
+                            : 'Không khớp dòng tiếng Việt nào'
+                          : 'Nhập từ cần tìm ở ô Tìm phía trên'}
+                      </span>
+                      {lastReplaceUndo ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onReplaceCues(
+                              lastReplaceUndo.prevCues,
+                              lastReplaceUndo.changedIds,
+                            );
+                            setLastReplaceUndo(null);
+                            onNotify('Đã hoàn tác lần thay thế vừa rồi.');
+                          }}
+                          className="inline-flex items-center gap-1 text-primary font-semibold hover:underline cursor-pointer"
+                        >
+                          <Undo2 className="h-2.5 w-2.5" />
+                          Hoàn tác thay thế
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })() : null}
 
               {/* Scrollable Click-to-Edit Inline Subtitle List */}
               <div
@@ -2047,44 +2249,131 @@ export function StudioNleWorkspace({
           {/* Inspector Content */}
           <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-3 pb-2">
             {inspectorTab === 'preset' ? (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-heading text-sm font-bold text-on-surface">
-                    Preset 1-Click
-                  </h3>
-                  <span className="text-xs font-semibold text-primary">
-                    {STYLE_PRESETS.length} mẫu
-                  </span>
-                </div>
-                <div className="space-y-1.5">
-                  {STYLE_PRESETS.map((preset) => {
-                    const active = activePresetId === preset.id;
-                    return (
+              <div className="space-y-3.5">
+                {/* Channel Brand Kit / Saved Templates */}
+                <div className="space-y-2 pb-3 border-b border-outline-variant/60">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-heading text-sm font-bold text-on-surface inline-flex items-center gap-1.5">
+                      <Bookmark className="h-3.5 w-3.5 text-primary" />
+                      Mẫu kênh
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setShowSaveTemplate((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-full bg-primary-container text-on-primary-container px-2.5 py-0.5 text-[10px] font-semibold hover:opacity-90 cursor-pointer"
+                    >
+                      <BookmarkPlus className="h-3 w-3" />
+                      Lưu mẫu
+                    </button>
+                  </div>
+
+                  {showSaveTemplate ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="Vd: Kênh Shorts Kiến thức..."
+                        value={templateNameDraft}
+                        onChange={(e) => setTemplateNameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && templateNameDraft.trim()) {
+                            e.preventDefault();
+                            void handleSaveChannelTemplate();
+                          }
+                        }}
+                        className="flex-1 min-w-0 rounded-lg bg-surface-lowest px-2.5 py-1.5 text-[11px] text-on-surface placeholder:text-on-surface-variant/60 border border-outline-variant focus:outline-none focus:border-primary"
+                      />
                       <button
-                        key={preset.id}
                         type="button"
-                        onClick={() => setPreset(preset.id)}
-                        className={`w-full rounded-xl px-3 py-2.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-primary-container text-on-primary-container border border-primary/40'
-                            : 'bg-surface-container text-on-surface hover:bg-surface-high border border-transparent'
-                        }`}
+                        disabled={!templateNameDraft.trim()}
+                        onClick={() => void handleSaveChannelTemplate()}
+                        className="shrink-0 rounded-lg bg-primary px-2.5 py-1.5 text-[11px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
                       >
-                        <span className="text-xs font-semibold truncate">
-                          {preset.label}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 ml-2 ${
+                        Lưu
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {channelTemplates.length === 0 ? (
+                    <p className="text-[11px] leading-snug text-on-surface-variant">
+                      Lưu bộ kiểu chữ, hộp che, logo &amp; giọng lồng tiếng để áp dụng 1 chạm cho các video sau.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {channelTemplates.map((tpl) => (
+                        <div
+                          key={tpl.id}
+                          className="flex items-center gap-1 rounded-xl bg-surface-container hover:bg-surface-high transition-colors pr-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleApplyChannelTemplate(tpl)}
+                            className="flex-1 min-w-0 px-3 py-2 text-left cursor-pointer"
+                          >
+                            <p className="text-xs font-semibold text-on-surface truncate">
+                              {tpl.name}
+                            </p>
+                            <p className="text-[10px] text-on-surface-variant truncate">
+                              {tpl.snapshot.videoEdit.aspectRatio}
+                              {tpl.snapshot.dubbing?.enabled ? ' · AI Voice' : ''}
+                              {tpl.logoFile ? ' · Logo' : ''}
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Xóa mẫu ${tpl.name}`}
+                            onClick={() =>
+                              void handleDeleteChannelTemplate(tpl.id, tpl.name)
+                            }
+                            className="h-6 w-6 rounded-full text-on-surface-variant hover:text-coral hover:bg-surface-highest inline-flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Built-in 1-Click Style Presets */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-heading text-sm font-bold text-on-surface">
+                      Preset 1-Click
+                    </h3>
+                    <span className="text-xs font-semibold text-primary">
+                      {STYLE_PRESETS.length} mẫu
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {STYLE_PRESETS.map((preset) => {
+                      const active = activePresetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setPreset(preset.id)}
+                          className={`w-full rounded-xl px-3 py-2.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
                             active
-                              ? 'bg-primary text-primary-foreground'
-                              : 'text-on-surface-variant'
+                              ? 'bg-primary-container text-on-primary-container border border-primary/40'
+                              : 'bg-surface-container text-on-surface hover:bg-surface-high border border-transparent'
                           }`}
                         >
-                          {preset.badge}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span className="text-xs font-semibold truncate">
+                            {preset.label}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 ml-2 ${
+                              active
+                                ? 'bg-primary text-primary-foreground'
+                                : 'text-on-surface-variant'
+                            }`}
+                          >
+                            {preset.badge}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             ) : null}

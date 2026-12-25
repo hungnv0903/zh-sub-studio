@@ -294,3 +294,61 @@ export function cleanCuesTrailingPunctuation(cues: SubtitleCue[]): {
   });
   return { cues: next, changedIds };
 }
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function countMatchesInCues(
+  cues: SubtitleCue[],
+  findText: string,
+  caseSensitive: boolean = false,
+): { totalMatches: number; matchedCues: number } {
+  const needle = findText;
+  if (!needle) return { totalMatches: 0, matchedCues: 0 };
+  const regex = new RegExp(escapeRegExp(needle), caseSensitive ? 'g' : 'gi');
+  let totalMatches = 0;
+  let matchedCues = 0;
+  for (const cue of cues) {
+    const text = cue.vi ?? '';
+    if (!text) continue;
+    const matches = text.match(regex);
+    if (matches && matches.length > 0) {
+      totalMatches += matches.length;
+      matchedCues++;
+    }
+  }
+  return { totalMatches, matchedCues };
+}
+
+export function replaceInCues(
+  cues: SubtitleCue[],
+  findText: string,
+  replaceText: string,
+  caseSensitive: boolean = false,
+): {
+  cues: SubtitleCue[];
+  changedIds: number[];
+  totalReplacements: number;
+} {
+  if (!findText) {
+    return { cues, changedIds: [], totalReplacements: 0 };
+  }
+  const regex = new RegExp(escapeRegExp(findText), caseSensitive ? 'g' : 'gi');
+  const changedIds: number[] = [];
+  let totalReplacements = 0;
+
+  const next = cues.map((cue) => {
+    const current = cue.vi ?? '';
+    if (!current) return cue;
+    const matches = current.match(regex);
+    if (!matches || matches.length === 0) return cue;
+    totalReplacements += matches.length;
+    changedIds.push(cue.id);
+    // Use function replacer so `$&` or `$1` in replaceText are treated literally
+    const updated = current.replace(regex, () => replaceText);
+    return { ...cue, vi: updated };
+  });
+
+  return { cues: next, changedIds, totalReplacements };
+}

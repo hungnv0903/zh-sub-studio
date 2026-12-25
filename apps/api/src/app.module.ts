@@ -11,13 +11,17 @@ import { SeriesModule } from './series/series.module';
 import { SubtitlesModule } from './subtitles/subtitles.module';
 
 function parseRedisConnection(redisUrl: string) {
-  const url = new URL(redisUrl);
+  const url = new URL(redisUrl.trim());
+  const isTls = url.protocol === 'rediss:';
   return {
     host: url.hostname,
     port: Number(url.port || '6379'),
     ...(url.username ? { username: decodeURIComponent(url.username) } : {}),
     ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
-    ...(url.protocol === 'rediss:' ? { tls: {} } : {}),
+    ...(isTls ? { tls: {} } : {}),
+    // Required by BullMQ v5 and prevents Upstash Serverless Redis ready-check disconnects
+    maxRetriesPerRequest: null,
+    enableReadyCheck: false,
   };
 }
 
@@ -29,10 +33,9 @@ function parseRedisConnection(redisUrl: string) {
     MongooseModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        uri: config.get<string>(
-          'MONGODB_URI',
-          'mongodb://127.0.0.1:27017/zh_sub_studio',
-        ),
+        uri: config
+          .get<string>('MONGODB_URI', 'mongodb://127.0.0.1:27017/zh_sub_studio')
+          .trim(),
       }),
     }),
     BullModule.forRootAsync({

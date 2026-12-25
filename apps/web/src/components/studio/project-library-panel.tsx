@@ -1,0 +1,513 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Film,
+  Loader2,
+  LogOut,
+  Mic,
+  Pencil,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import {
+  listCachedProjectFlags,
+  loadLocalVideoForProject,
+  type CachedProjectFlags,
+} from '@/lib/local-media-store';
+import type { ProjectStatus, ProjectSummary, SeriesItem } from '@/lib/types';
+
+type HomeStatusFilter = 'all' | 'completed' | 'draft';
+
+interface ProjectLibraryPanelProps {
+  projects: ProjectSummary[];
+  seriesList: SeriesItem[];
+  selectedId: string | null;
+  showVideoHome: boolean;
+  loadingList: boolean;
+  userEmail: string;
+  statusMeta: Record<ProjectStatus, { label: string; className: string }>;
+  onRefresh: () => void;
+  onSelectProject: (projectId: string) => void;
+  onRenameProject: (projectId: string, newTitle: string) => Promise<void>;
+  onDeleteProject: (projectId: string) => Promise<void>;
+  onSignOut: () => void;
+}
+
+const thumbMemoryCache = new Map<string, string>();
+
+async function captureVideoThumb(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+
+    let settled = false;
+    const done = (dataUrl: string | null) => {
+      if (settled) return;
+      settled = true;
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(url);
+      resolve(dataUrl);
+    };
+
+    const timer = window.setTimeout(() => done(null), 4000);
+
+    video.onloadedmetadata = () => {
+      const target =
+        Number.isFinite(video.duration) && video.duration > 0.6
+          ? Math.min(0.8, video.duration * 0.2)
+          : 0;
+      video.currentTime = target;
+    };
+
+    video.onseeked = () => {
+      window.clearTimeout(timer);
+      try {
+        if (video.videoWidth === 0 || video.videoHeight === 0) {
+          done(null);
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = 112;
+        canvas.height = 80;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          done(null);
+          return;
+        }
+        const scale = Math.max(
+          canvas.width / video.videoWidth,
+          canvas.height / video.videoHeight,
+        );
+        const w = video.videoWidth * scale;
+        const h = video.videoHeight * scale;
+        ctx.drawImage(
+          video,
+          (canvas.width - w) / 2,
+          (canvas.height - h) / 2,
+          w,
+          h,
+        );
+        done(canvas.toDataURL('image/jpeg', 0.65));
+      } catch {
+        done(null);
+      }
+    };
+
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      done(null);
+    };
+
+    video.src = url;
+  });
+}
+
+function ProjectThumb({
+  projectId,
+  hasLocalVideo,
+}: {
+  projectId: string;
+  hasLocalVideo: boolean;
+}) {
+  const [src, setSrc] = useState<string | null>(
+    () => thumbMemoryCache.get(projectId) ?? null,
+  );
+
+  useEffect(() => {
+    if (!hasLocalVideo || thumbMemoryCache.has(projectId)) return;
+    let cancelled = false;
+    void loadLocalVideoForProject(projectId).then(async (file) => {
+      if (cancelled || !file) return;
+      const captured = await captureVideoThumb(file);
+      if (cancelled || !captured) return;
+      thumbMemoryCache.set(projectId, captured);
+      setSrc(captured);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, hasLocalVideo]);
+
+  return (
+    <div className="h-11 w-14 shrink-0 rounded-lg bg-surface-lowest border border-outline-variant/50 overflow-hidden flex items-center justify-center">
+      {src ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={src}
+          alt=""
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <Video className="h-4 w-4 text-on-surface-variant/60" />
+      )}
+    </div>
+  );
+}
+
+function formatShortDate(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm} ${hh}:${min}`;
+}
+
+export function ProjectLibraryPanel({
+  projects,
+  seriesList,
+  selectedId,
+  showVideoHome,
+  loadingList,
+  userEmail,
+  statusMeta,
+  onRefresh,
+  onSelectProject,
+  onRenameProject,
+  onDeleteProject,
+  onSignOut,
+}: ProjectLibraryPanelProps) {
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<HomeStatusFilter>('all');
+  const [seriesFilter, setSeriesFilter] = useState<string>('all');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [savingRename, setSavingRename] = useState(false);
+  const [cachedFlags, setCachedFlags] = useState<CachedProjectFlags>({
+    videoIds: new Set(),
+    dubbingIds: new Set(),
+    exportIds: new Set(),
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    void listCachedProjectFlags().then((flags) => {
+      if (!cancelled) setCachedFlags(flags);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [projects.length]);
+
+  const seriesTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of seriesList) {
+      map.set(s._id, s.title);
+    }
+    return map;
+  }, [seriesList]);
+
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return projects.filter((p) => {
+      if (statusFilter === 'completed' && p.status !== 'completed') return false;
+      if (statusFilter === 'draft' && p.status === 'completed') return false;
+      if (seriesFilter !== 'all' && (p.seriesId ?? '') !== seriesFilter) {
+        return false;
+      }
+      if (q && !p.title.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [projects, search, statusFilter, seriesFilter]);
+
+  const commitRename = async () => {
+    if (!editingId) return;
+    const trimmed = editingTitle.trim();
+    if (!trimmed) {
+      setEditingId(null);
+      return;
+    }
+    setSavingRename(true);
+    try {
+      await onRenameProject(editingId, trimmed);
+      setEditingId(null);
+    } finally {
+      setSavingRename(false);
+    }
+  };
+
+  return (
+    <aside className="lg:col-span-4 rounded-2xl bg-surface-low border border-outline-variant/60 p-3.5 flex flex-col gap-3 lg:min-h-[600px] lg:max-h-[calc(100vh-5.5rem)]">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+          THƯ VIỆN DỰ ÁN ({filteredProjects.length}/{projects.length})
+        </h2>
+        <button
+          type="button"
+          aria-label="Làm mới danh sách dự án"
+          onClick={onRefresh}
+          className="h-7 w-7 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Search & Filter controls */}
+      {projects.length > 0 ? (
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="pointer-events-none h-3.5 w-3.5 text-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Tìm tên dự án..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full rounded-full bg-surface-container pl-8 pr-7 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant/60 border border-outline-variant/40 focus:outline-none focus:border-primary"
+            />
+            {search ? (
+              <button
+                type="button"
+                aria-label="Xóa tìm kiếm"
+                onClick={() => setSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['all', 'Tất cả'],
+                ['completed', 'Đã dịch'],
+                ['draft', 'Chưa xong'],
+              ] as Array<[HomeStatusFilter, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                  statusFilter === key
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-surface-container text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+
+            {seriesList.length > 0 ? (
+              <select
+                aria-label="Lọc theo bộ phim"
+                value={seriesFilter}
+                onChange={(e) => setSeriesFilter(e.target.value)}
+                className="ml-auto rounded-full bg-surface-container px-2.5 py-0.5 text-[10px] font-semibold text-on-surface border border-outline-variant/50 focus:outline-none focus:border-primary max-w-[140px] truncate"
+              >
+                <option value="all">Mọi bộ phim</option>
+                {seriesList.map((s) => (
+                  <option key={s._id} value={s._id}>
+                    {s.title}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Project List */}
+      {loadingList ? (
+        <div className="py-10 flex items-center justify-center gap-2 text-xs text-on-surface-variant">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />
+          Đang tải...
+        </div>
+      ) : projects.length === 0 ? (
+        <div className="p-5 rounded-xl bg-surface-container border border-dashed border-outline-variant flex flex-col items-center text-center gap-2.5">
+          <div className="h-10 w-10 rounded-full bg-surface-high flex items-center justify-center text-on-surface-variant">
+            <Video className="h-5 w-5" />
+          </div>
+          <p className="text-xs text-on-surface-variant leading-relaxed">
+            Chưa có dự án nào. Kéo thả video hoặc bấm &quot;Tải sub&quot; để bắt đầu.
+          </p>
+        </div>
+      ) : filteredProjects.length === 0 ? (
+        <div className="p-5 rounded-xl bg-surface-container/60 text-center text-xs text-on-surface-variant">
+          Không tìm thấy dự án phù hợp bộ lọc.
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 overflow-y-auto timeline-scrollbar space-y-1.5 pr-1">
+          {filteredProjects.map((project) => {
+            const isSelected = project._id === selectedId && !showVideoHome;
+            const meta = statusMeta[project.status];
+            const isEditing = editingId === project._id;
+            const hasLocalVideo = cachedFlags.videoIds.has(project._id);
+            const hasDubbing =
+              cachedFlags.dubbingIds.has(project._id) ||
+              Boolean(project.studioConfig?.dubbing?.enabled);
+            const hasExport = cachedFlags.exportIds.has(project._id);
+            const hasYoutubeSeo = Boolean(
+              project.youtubeMetadata?.titles &&
+                project.youtubeMetadata.titles.length > 0,
+            );
+            const seriesName = project.seriesId
+              ? seriesTitleById.get(project.seriesId)
+              : undefined;
+
+            return (
+              <div
+                key={project._id}
+                className={`group flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition-colors border ${
+                  isSelected
+                    ? 'bg-surface-high border-primary/50'
+                    : 'bg-surface-container border-transparent hover:bg-surface-high'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectProject(project._id)}
+                  className="shrink-0 cursor-pointer"
+                  title={`Mở ${project.title}`}
+                >
+                  <ProjectThumb
+                    projectId={project._id}
+                    hasLocalVideo={hasLocalVideo}
+                  />
+                </button>
+
+                <div className="min-w-0 flex-1">
+                  {isEditing ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingTitle}
+                        disabled={savingRename}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void commitRename();
+                          } else if (e.key === 'Escape') {
+                            setEditingId(null);
+                          }
+                        }}
+                        className="flex-1 min-w-0 rounded-md bg-surface-lowest px-2 py-0.5 text-xs font-semibold text-on-surface border border-primary focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Lưu tên mới"
+                        disabled={savingRename}
+                        onClick={() => void commitRename()}
+                        className="h-6 w-6 rounded-full bg-primary text-primary-foreground inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        <Check className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Hủy đổi tên"
+                        disabled={savingRename}
+                        onClick={() => setEditingId(null)}
+                        className="h-6 w-6 rounded-full bg-surface-highest text-on-surface-variant inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSelectProject(project._id)}
+                      className="w-full text-left cursor-pointer"
+                    >
+                      <p className="truncate text-xs font-semibold text-on-surface leading-snug">
+                        {project.title}
+                      </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${meta.className}`}
+                        >
+                          {meta.label}
+                        </span>
+                        {hasDubbing ? (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-coral-container/70 text-on-coral-container px-1.5 py-0.5 text-[9px] font-semibold">
+                            <Mic className="h-2.5 w-2.5" />
+                            Lồng tiếng
+                          </span>
+                        ) : null}
+                        {hasExport ? (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-primary-container text-primary px-1.5 py-0.5 text-[9px] font-semibold">
+                            <Film className="h-2.5 w-2.5" />
+                            MP4
+                          </span>
+                        ) : null}
+                        {hasYoutubeSeo ? (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-accent/20 text-sky-accent px-1.5 py-0.5 text-[9px] font-semibold">
+                            <Sparkles className="h-2.5 w-2.5" />
+                            SEO
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-on-surface-variant/80">
+                        {seriesName ? (
+                          <span className="truncate max-w-[110px] font-medium text-on-surface-variant">
+                            {seriesName} ·
+                          </span>
+                        ) : null}
+                        <span className="font-mono uppercase">
+                          {project.sourceFormat}
+                        </span>
+                        {project.updatedAt ? (
+                          <span className="font-mono">
+                            · {formatShortDate(project.updatedAt)}
+                          </span>
+                        ) : null}
+                      </div>
+                    </button>
+                  )}
+                </div>
+
+                {!isEditing ? (
+                  <div className="flex flex-col gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`Đổi tên ${project.title}`}
+                      onClick={() => {
+                        setEditingId(project._id);
+                        setEditingTitle(project.title);
+                      }}
+                      className="h-6 w-6 rounded-full text-on-surface-variant hover:text-primary hover:bg-surface-highest inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Xóa ${project.title}`}
+                      onClick={() => void onDeleteProject(project._id)}
+                      className="h-6 w-6 rounded-full text-on-surface-variant hover:text-coral hover:bg-surface-highest inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Mobile sign out */}
+      <button
+        type="button"
+        onClick={onSignOut}
+        className="mt-auto md:hidden inline-flex items-center justify-center gap-2 rounded-full bg-surface-high py-2 text-xs font-semibold text-on-surface-variant hover:text-coral cursor-pointer"
+      >
+        <LogOut className="h-3.5 w-3.5" />
+        Đăng xuất ({userEmail})
+      </button>
+    </aside>
+  );
+}

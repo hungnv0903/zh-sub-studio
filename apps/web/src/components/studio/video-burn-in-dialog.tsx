@@ -10,6 +10,7 @@ import {
   Copy,
   Download,
   Film,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -55,6 +56,7 @@ import type {
   YoutubeMetadata,
   YoutubeTone,
 } from '@/lib/types';
+import { ThumbnailCreatorTab } from './thumbnail-creator-tab';
 
 interface VideoBurnInDialogProps {
   open: boolean;
@@ -182,7 +184,7 @@ export function VideoBurnInDialog({
   const cacheProjectKey = projectId || projectTitle || 'default';
   const ffmpegRef = useRef<FFmpeg | null>(null);
   const webCodecsOk = isWebCodecsSupported();
-  const [activeTab, setActiveTab] = useState<'export' | 'youtube'>('export');
+  const [activeTab, setActiveTab] = useState<'export' | 'youtube' | 'thumbnail'>('export');
   const [fontFile, setFontFile] = useState<File | null>(null);
   const [engine, setEngine] = useState<'hybrid' | 'ffmpeg'>(() =>
     webCodecsOk ? 'hybrid' : 'ffmpeg',
@@ -757,22 +759,24 @@ export function VideoBurnInDialog({
             <DialogDescription className="text-xs leading-relaxed">
               {activeTab === 'export'
                 ? `Áp dụng đồng bộ: Trim, tỷ lệ khung hình, âm lượng, che sub (${blurBox.mode === 'solid' ? 'Solid' : 'Blur'}), Logo/Tiêu đề và phụ đề Việt — xử lý 100% cục bộ.`
-                : 'Tạo sẵn tiêu đề hút click, mô tả chuẩn SEO và bộ từ khóa từ kịch bản tiếng Việt để copy đăng YouTube ngay.'}
+                : activeTab === 'youtube'
+                  ? 'Tạo sẵn tiêu đề hút click, mô tả chuẩn SEO và bộ từ khóa từ kịch bản tiếng Việt để copy đăng YouTube ngay.'
+                  : 'Chụp nhanh khung hình đẹp nhất từ video và đè tiêu đề nổi bật để tải ảnh bìa chuẩn YouTube / Shorts.'}
             </DialogDescription>
           </div>
 
-          {/* 2-Tab Switcher inside Export Modal */}
+          {/* 3-Tab Switcher inside Export Modal */}
           <div
             role="tablist"
             aria-label="Chức năng xuất bản"
-            className="grid grid-cols-2 gap-1 p-1 rounded-full bg-surface-container"
+            className="grid grid-cols-3 gap-1 p-1 rounded-full bg-surface-container"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'export'}
               onClick={() => setActiveTab('export')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-3 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'export'
                   ? 'bg-primary text-primary-foreground'
                   : 'text-on-surface-variant hover:text-on-surface'
@@ -793,14 +797,14 @@ export function VideoBurnInDialog({
               role="tab"
               aria-selected={activeTab === 'youtube'}
               onClick={() => setActiveTab('youtube')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-3 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'youtube'
                   ? 'bg-primary text-primary-foreground'
                   : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              <span>Tiêu đề &amp; Mô tả YouTube</span>
+              <span>SEO YouTube</span>
               {ytMeta ? (
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
@@ -808,6 +812,20 @@ export function VideoBurnInDialog({
                   }`}
                 />
               ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'thumbnail'}
+              onClick={() => setActiveTab('thumbnail')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                activeTab === 'thumbnail'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-on-surface-variant hover:text-on-surface'
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>Ảnh bìa</span>
             </button>
           </div>
         </DialogHeader>
@@ -1086,7 +1104,7 @@ export function VideoBurnInDialog({
           )}
         </DialogFooter>
           </>
-        ) : (
+        ) : activeTab === 'youtube' ? (
           <>
             <div className="flex-1 min-h-0 overflow-y-auto timeline-scrollbar px-5 py-3.5 space-y-3.5 text-xs">
               {/* Format + Tone Controls */}
@@ -1416,6 +1434,20 @@ export function VideoBurnInDialog({
               ) : null}
             </DialogFooter>
           </>
+        ) : (
+          <ThumbnailCreatorTab
+            videoFile={videoFile}
+            logoFile={logoFile}
+            blurBox={blurBox}
+            defaultAspectRatio={videoEdit.aspectRatio}
+            videoWidth={videoWidth}
+            videoHeight={videoHeight}
+            suggestedTitle={
+              ytMeta?.titles[selectedTitleIdx] ?? ytMeta?.titles[0] ?? ''
+            }
+            projectTitle={projectTitle}
+            onClose={() => handleClose(false)}
+          />
         )}
       </DialogContent>
     </Dialog>
