@@ -68,10 +68,28 @@ export interface SeriesItem {
 
 import type {
   BlurBoxConfig,
+  DubbingConfig,
   OverlayConfig,
   SubtitleStyle,
   VideoEditConfig,
 } from './subtitle-style';
+
+export type YoutubeFormat = 'shorts' | 'long';
+export type YoutubeTone =
+  | 'curiosity'
+  | 'storytelling'
+  | 'educational'
+  | 'entertainment';
+
+export interface YoutubeMetadata {
+  titles: string[];
+  description: string;
+  hashtags: string[];
+  tags: string[];
+  format: YoutubeFormat;
+  tone: YoutubeTone;
+  generatedAt: string;
+}
 
 export interface StudioConfigSnapshot {
   activePresetId: string;
@@ -79,6 +97,7 @@ export interface StudioConfigSnapshot {
   blurBox: BlurBoxConfig;
   videoEdit: VideoEditConfig;
   overlay: OverlayConfig;
+  dubbing?: DubbingConfig;
 }
 
 export interface ProjectSummary {
@@ -97,6 +116,7 @@ export interface ProjectSummary {
   completedChunks: number;
   totalChunks: number;
   studioConfig?: StudioConfigSnapshot;
+  youtubeMetadata?: YoutubeMetadata;
   errorMessage?: string;
   updatedAt?: string;
 }

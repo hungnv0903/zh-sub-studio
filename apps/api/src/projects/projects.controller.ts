@@ -26,6 +26,7 @@ import { AuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
 import {
   BatchTranslateDto,
   ExtractGlossaryDto,
+  GenerateYoutubeMetadataDto,
   ReplaceCuesDto,
   RewriteCueDto,
   StartTranslationDto,
@@ -168,6 +169,21 @@ export class ProjectsController {
     @Headers('x-gemini-api-key') byokApiKey?: string,
   ) {
     return this.projectsService.rewriteCue(id, cueId, dto, byokApiKey, req.user?.sub);
+  }
+
+  @Post(':id/youtube-metadata')
+  generateYoutubeMetadata(
+    @Param('id') id: string,
+    @Body() dto: GenerateYoutubeMetadataDto,
+    @Req() req: AuthenticatedRequest,
+    @Headers('x-gemini-api-key') byokApiKey?: string,
+  ) {
+    return this.projectsService.generateYoutubeMetadata(
+      id,
+      dto,
+      byokApiKey,
+      req.user?.sub,
+    );
   }
 
   @Get(':id/export')

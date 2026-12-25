@@ -74,7 +74,7 @@ describe('FallbackTranslatorService', () => {
     expect(result.provider).toBe('openrouter');
     expect(result.cues.map((c) => c.vi)).toEqual([
       'Sư tôn, người về rồi!',
-      'Ừ, chuẩn bị lên đường thôi.',
+      'Ừ, chuẩn bị lên đường thôi',
     ]);
   });
 

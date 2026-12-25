@@ -119,6 +119,25 @@
   }
 }
 
+.timeline-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3d44 transparent;
+}
+.timeline-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.timeline-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.timeline-scrollbar::-webkit-scrollbar-thumb {
+  background: #3a3d44;
+  border-radius: 9999px;
+}
+.timeline-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #A3E635;
+}
+
 /* Custom sleek dark scrollbar for NLE studio panels */
 ::-webkit-scrollbar {
   width: 6px;

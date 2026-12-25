@@ -11,6 +11,9 @@ import type {
   StudioConfigSnapshot,
   TranslationPresetId,
   TranslationProgressEvent,
+  YoutubeFormat,
+  YoutubeMetadata,
+  YoutubeTone,
 } from './types';
 
 export const API_BASE_URL =
@@ -201,6 +204,7 @@ export const apiClient = {
       glossary: GlossaryEntry[];
       pronounRules: PronounRule[];
       studioConfig: StudioConfigSnapshot;
+      youtubeMetadata: YoutubeMetadata;
     }>,
   ): Promise<ProjectDetail> {
     return requestJson<ProjectDetail>(`/projects/${encodeURIComponent(id)}`, {
@@ -324,6 +328,25 @@ export const apiClient = {
     );
   },
 
+  generateYoutubeMetadata(
+    projectId: string,
+    payload: {
+      format?: YoutubeFormat;
+      tone?: YoutubeTone;
+    },
+    byokApiKey?: string,
+  ): Promise<{ youtubeMetadata: YoutubeMetadata }> {
+    return requestJson(
+      `/projects/${encodeURIComponent(projectId)}/youtube-metadata`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      { geminiApiKey: byokApiKey },
+    );
+  },
+
   extractOcrFrames(
     frames: Array<{ timestampMs: number; imageBase64: string; mimeType?: string }>,
     intervalMs: number,
@@ -349,11 +372,16 @@ export const apiClient = {
     );
   },
 
-  async synthesizeDubbing(payload: {
-    text: string;
-    voice: string;
-    ratePercent?: number;
-  }): Promise<Blob> {
+  async synthesizeDubbingWithMeta(
+    payload: {
+      text: string;
+      voice: string;
+      ratePercent?: number;
+      pitchHz?: number;
+      allowFallback?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; provider: string }> {
     const headers = new Headers({ 'Content-Type': 'application/json' });
     const token = readAuthToken();
     if (token) {
@@ -364,15 +392,40 @@ export const apiClient = {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
+      signal,
     });
 
     if (!response.ok) {
       if (response.status === 401) {
         unauthorizedHandler?.();
       }
-      throw new Error(`TTS HTTP ${response.status}`);
+      let message = `TTS HTTP ${response.status}`;
+      try {
+        const body = (await response.json()) as { message?: string | string[] };
+        if (typeof body.message === 'string') message = body.message;
+        else if (Array.isArray(body.message)) message = body.message.join(', ');
+      } catch {
+        // Keep status error
+      }
+      throw new Error(message);
     }
-    return response.blob();
+    const provider = response.headers.get('X-Dubbing-Provider') ?? 'edge';
+    const blob = await response.blob();
+    return { blob, provider };
+  },
+
+  async synthesizeDubbing(
+    payload: {
+      text: string;
+      voice: string;
+      ratePercent?: number;
+      pitchHz?: number;
+      allowFallback?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const { blob } = await this.synthesizeDubbingWithMeta(payload, signal);
+    return blob;
   },
 
   getExportUrl(projectId: string, format: 'srt' | 'ass'): string {

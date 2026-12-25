@@ -2,11 +2,13 @@ import { temporal } from 'zundo';
 import { create } from 'zustand';
 import {
   DEFAULT_BLUR_BOX,
+  DEFAULT_DUBBING_CONFIG,
   DEFAULT_OVERLAY_CONFIG,
   DEFAULT_SUBTITLE_STYLE,
   DEFAULT_VIDEO_EDIT,
   STYLE_PRESETS,
   type BlurBoxConfig,
+  type DubbingConfig,
   type OverlayConfig,
   type SubtitleStyle,
   type VideoEditConfig,
@@ -61,7 +63,7 @@ function clearDraft(projectId: string | null): void {
 
 function mergeSnapshot(
   source?: Partial<StudioConfigSnapshot> | null,
-): StudioConfigSnapshot {
+): Required<StudioConfigSnapshot> {
   return {
     activePresetId: source?.activePresetId ?? STYLE_PRESETS[0]!.id,
     style: source?.style
@@ -76,17 +78,20 @@ function mergeSnapshot(
     overlay: source?.overlay
       ? { ...DEFAULT_OVERLAY_CONFIG, ...source.overlay }
       : { ...DEFAULT_OVERLAY_CONFIG },
+    dubbing: source?.dubbing
+      ? { ...DEFAULT_DUBBING_CONFIG, ...source.dubbing }
+      : { ...DEFAULT_DUBBING_CONFIG },
   };
 }
 
-interface StudioStyleState extends StudioConfigSnapshot {
+interface StudioStyleState extends Required<StudioConfigSnapshot> {
   projectId: string | null;
   dirty: boolean;
   loadForProject: (
     projectId: string,
     serverConfig?: StudioConfigSnapshot | null,
   ) => void;
-  getSnapshot: () => StudioConfigSnapshot;
+  getSnapshot: () => Required<StudioConfigSnapshot>;
   markDirty: () => void;
   markSaved: () => void;
   clearProjectDraft: (projectId: string) => void;
@@ -95,6 +100,7 @@ interface StudioStyleState extends StudioConfigSnapshot {
   updateBlurBox: (patch: Partial<BlurBoxConfig>) => void;
   updateVideoEdit: (patch: Partial<VideoEditConfig>) => void;
   updateOverlay: (patch: Partial<OverlayConfig>) => void;
+  updateDubbing: (patch: Partial<DubbingConfig>) => void;
   resetStyle: () => void;
 }
 
@@ -108,6 +114,7 @@ export const useEditorStyleStore = create<StudioStyleState>()(
       blurBox: DEFAULT_BLUR_BOX,
       videoEdit: DEFAULT_VIDEO_EDIT,
       overlay: DEFAULT_OVERLAY_CONFIG,
+      dubbing: DEFAULT_DUBBING_CONFIG,
       loadForProject: (projectId, serverConfig) => {
         const draft = readDraft(projectId);
         // Prefer unsaved local draft if user reloaded before clicking Save
@@ -127,16 +134,18 @@ export const useEditorStyleStore = create<StudioStyleState>()(
           blurBox: s.blurBox,
           videoEdit: s.videoEdit,
           overlay: s.overlay,
+          dubbing: s.dubbing,
         };
       },
       markDirty: () => {
         const s = get();
-        const snapshot: StudioConfigSnapshot = {
+        const snapshot: Required<StudioConfigSnapshot> = {
           activePresetId: s.activePresetId,
           style: s.style,
           blurBox: s.blurBox,
           videoEdit: s.videoEdit,
           overlay: s.overlay,
+          dubbing: s.dubbing,
         };
         writeDraft(s.projectId, snapshot);
         set({ dirty: true });
@@ -153,7 +162,7 @@ export const useEditorStyleStore = create<StudioStyleState>()(
         const preset = STYLE_PRESETS.find((p) => p.id === presetId);
         if (!preset) return;
         set((state) => {
-          const next: StudioConfigSnapshot = {
+          const next: Required<StudioConfigSnapshot> = {
             activePresetId: preset.id,
             style: {
               ...preset.style,
@@ -162,6 +171,7 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             blurBox: state.blurBox,
             videoEdit: state.videoEdit,
             overlay: state.overlay,
+            dubbing: state.dubbing,
           };
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
@@ -169,60 +179,78 @@ export const useEditorStyleStore = create<StudioStyleState>()(
       },
       updateStyle: (patch) =>
         set((state) => {
-          const next: StudioConfigSnapshot = {
+          const next: Required<StudioConfigSnapshot> = {
             activePresetId: 'custom',
             style: { ...state.style, ...patch },
             blurBox: state.blurBox,
             videoEdit: state.videoEdit,
             overlay: state.overlay,
+            dubbing: state.dubbing,
           };
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
         }),
       updateBlurBox: (patch) =>
         set((state) => {
-          const next: StudioConfigSnapshot = {
+          const next: Required<StudioConfigSnapshot> = {
             activePresetId: state.activePresetId,
             style: state.style,
             blurBox: { ...state.blurBox, ...patch },
             videoEdit: state.videoEdit,
             overlay: state.overlay,
+            dubbing: state.dubbing,
           };
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
         }),
       updateVideoEdit: (patch) =>
         set((state) => {
-          const next: StudioConfigSnapshot = {
+          const next: Required<StudioConfigSnapshot> = {
             activePresetId: state.activePresetId,
             style: state.style,
             blurBox: state.blurBox,
             videoEdit: { ...state.videoEdit, ...patch },
             overlay: state.overlay,
+            dubbing: state.dubbing,
           };
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
         }),
       updateOverlay: (patch) =>
         set((state) => {
-          const next: StudioConfigSnapshot = {
+          const next: Required<StudioConfigSnapshot> = {
             activePresetId: state.activePresetId,
             style: state.style,
             blurBox: state.blurBox,
             videoEdit: state.videoEdit,
             overlay: { ...state.overlay, ...patch },
+            dubbing: state.dubbing,
+          };
+          writeDraft(state.projectId, next);
+          return { ...next, dirty: true };
+        }),
+      updateDubbing: (patch) =>
+        set((state) => {
+          const next: Required<StudioConfigSnapshot> = {
+            activePresetId: state.activePresetId,
+            style: state.style,
+            blurBox: state.blurBox,
+            videoEdit: state.videoEdit,
+            overlay: state.overlay,
+            dubbing: { ...state.dubbing, ...patch },
           };
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
         }),
       resetStyle: () =>
         set((state) => {
-          const next: StudioConfigSnapshot = {
+          const next: Required<StudioConfigSnapshot> = {
             activePresetId: STYLE_PRESETS[0]!.id,
             style: { ...DEFAULT_SUBTITLE_STYLE },
             blurBox: { ...DEFAULT_BLUR_BOX },
             videoEdit: { ...DEFAULT_VIDEO_EDIT },
             overlay: { ...DEFAULT_OVERLAY_CONFIG },
+            dubbing: { ...DEFAULT_DUBBING_CONFIG },
           };
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
@@ -236,6 +264,7 @@ export const useEditorStyleStore = create<StudioStyleState>()(
         blurBox: state.blurBox,
         videoEdit: state.videoEdit,
         overlay: state.overlay,
+        dubbing: state.dubbing,
       }),
     },
   ),

@@ -169,6 +169,9 @@ export class Project {
   @Prop({ type: Object })
   studioConfig?: Record<string, unknown>;
 
+  @Prop({ type: Object })
+  youtubeMetadata?: Record<string, unknown>;
+
   @Prop()
   lastJobId?: string;
 

@@ -11,7 +11,10 @@ async function bootstrap(): Promise<void> {
   const corsOrigin = configService.get<string>('CORS_ORIGIN', 'http://localhost:3000');
   const port = Number(configService.get<string>('PORT', '4000'));
 
-  app.enableCors({ origin: corsOrigin });
+  app.enableCors({
+    origin: corsOrigin,
+    exposedHeaders: ['X-Dubbing-Voice', 'X-Dubbing-Preset', 'X-Dubbing-Provider'],
+  });
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

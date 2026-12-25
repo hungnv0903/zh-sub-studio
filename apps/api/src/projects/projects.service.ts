@@ -18,12 +18,17 @@ import {
   InlineRewriteService,
   type RewriteOption,
 } from '../subtitles/inline-rewrite.service';
+import {
+  YoutubeMetadataService,
+  type YoutubeMetadataResult,
+} from '../subtitles/youtube-metadata.service';
 import { buildSrt, parseSrtBuffer } from '../subtitles/srt-parser';
 import { lintSubtitles } from '../subtitles/subtitle-linter';
 import type { GlossaryEntry, PronounRule } from '../subtitles/subtitle.types';
 import {
   BatchTranslateDto,
   ExtractGlossaryDto,
+  GenerateYoutubeMetadataDto,
   ReplaceCuesDto,
   RewriteCueDto,
   StartTranslationDto,
@@ -49,6 +54,7 @@ export class ProjectsService {
     private readonly translationQueue: Queue<TranslationJobData>,
     private readonly glossaryExtractor: GlossaryExtractorService,
     private readonly inlineRewriteService: InlineRewriteService,
+    private readonly youtubeMetadataService: YoutubeMetadataService,
     private readonly asrService: AsrService,
     private readonly eventsService: TranslationEventsService,
   ) {}
@@ -217,6 +223,9 @@ export class ProjectsService {
     if (dto.glossary !== undefined) update.glossary = dto.glossary;
     if (dto.pronounRules !== undefined) update.pronounRules = dto.pronounRules;
     if (dto.studioConfig !== undefined) update.studioConfig = dto.studioConfig;
+    if (dto.youtubeMetadata !== undefined) {
+      update.youtubeMetadata = dto.youtubeMetadata;
+    }
     if (dto.seriesId !== undefined) {
       const series = await this.seriesModel.findById(dto.seriesId).exec();
       if (!series || (userId && series.userId !== userId)) {
@@ -477,6 +486,44 @@ export class ProjectsService {
       return { cueId, options };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Rewrite failed.';
+      throw new BadRequestException(message);
+    }
+  }
+
+  async generateYoutubeMetadata(
+    projectId: string,
+    dto: GenerateYoutubeMetadataDto,
+    byokApiKey?: string,
+    userId?: string,
+  ): Promise<{ youtubeMetadata: YoutubeMetadataResult }> {
+    const project = await this.projectModel.findById(projectId).lean().exec();
+    if (!project || (userId && project.userId !== userId)) {
+      throw new NotFoundException(`Project "${projectId}" not found.`);
+    }
+
+    try {
+      const youtubeMetadata = await this.youtubeMetadataService.generateMetadata(
+        project.cues,
+        {
+          projectTitle: project.title,
+          preset: project.preset,
+          format: dto.format,
+          tone: dto.tone,
+          model: dto.model,
+          apiKey: byokApiKey,
+        },
+      );
+
+      await this.projectModel
+        .findByIdAndUpdate(projectId, { $set: { youtubeMetadata } })
+        .exec();
+
+      return { youtubeMetadata };
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Không tạo được tiêu đề & mô tả YouTube.';
       throw new BadRequestException(message);
     }
   }

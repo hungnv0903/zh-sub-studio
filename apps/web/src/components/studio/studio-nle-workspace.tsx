@@ -11,10 +11,12 @@ import {
   AlertTriangle,
   Blend,
   Crop,
+  Download,
   Eraser,
   Eye,
   EyeOff,
   Image as ImageIcon,
+  Loader2,
   LocateFixed,
   Maximize2,
   Mic,
@@ -31,12 +33,15 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Trash2,
   Type,
   Undo2,
   Video,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
+import { Progress } from '@/components/ui/progress';
 import {
   Select,
   SelectContent,
@@ -45,14 +50,32 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { apiClient } from '@/lib/api-client';
+import {
+  cleanSubtitleForDubbing,
+  composeMasterDubbingWav,
+  computeCueDubbingPlan,
+  computeDubbingCueHash,
+  getDubbingBaseSpeedMultiplier,
+  MAX_AUTO_FIT_SPEED,
+  synthesizeProjectDubbing,
+  synthesizeSingleCueDubbing,
+} from '@/lib/dubbing-engine';
 import { useEditorStyleStore } from '@/lib/editor-store';
 import {
+  deleteDubbingCacheForProject,
+  loadDubbingCacheForProject,
+  saveDubbingCacheForProject,
+  type StoredDubbingClip,
+} from '@/lib/local-media-store';
+import {
+  DUBBING_VOICE_PRESETS,
   STYLE_PRESETS,
   drawSubtitleOnCanvas,
   generateStyledAss,
   hexToRgba,
   resolveOutputDimensions,
   type AspectRatioPreset,
+  type DubbingAudioMode,
   type SubtitleAnimation,
 } from '@/lib/subtitle-style';
 import {
@@ -73,8 +96,8 @@ import {
   type PronounRule,
   type SubtitleCue,
   type TranslationPresetId,
+  type YoutubeMetadata,
 } from '@/lib/types';
-import { DubbingDialog } from './dubbing-dialog';
 import { GlossaryPanel } from './glossary-panel';
 import { HardsubOcrDialog } from './hardsub-ocr-dialog';
 import { VideoBurnInDialog } from './video-burn-in-dialog';
@@ -108,6 +131,7 @@ interface StudioNleWorkspaceProps {
     glossary: GlossaryEntry[],
     pronounRules: PronounRule[],
   ) => Promise<void>;
+  onYoutubeMetadataChange?: (metadata: YoutubeMetadata) => void;
   onNotify: (message: string) => void;
 }
 
@@ -227,9 +251,12 @@ export function StudioNleWorkspace({
   onRequestRewrite,
   onExtractGlossary,
   onSaveGlossary,
+  onYoutubeMetadataChange,
   onNotify,
 }: StudioNleWorkspaceProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const dubAudioRef = useRef<HTMLAudioElement | null>(null);
+  const dubAbortRef = useRef<AbortController | null>(null);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -284,7 +311,20 @@ export function StudioNleWorkspace({
 
   const [burnOpen, setBurnOpen] = useState(false);
   const [ocrOpen, setOcrOpen] = useState(false);
-  const [dubbingOpen, setDubbingOpen] = useState(false);
+
+  // Client-side AI Dubbing state (cached in IndexedDB per project)
+  const [dubClips, setDubClips] = useState<Record<number, StoredDubbingClip>>({});
+  const [dubMasterBlob, setDubMasterBlob] = useState<Blob | null>(null);
+  const [dubMasterUrl, setDubMasterUrl] = useState<string | null>(null);
+  const [dubGenerating, setDubGenerating] = useState(false);
+  const [dubRecomposing, setDubRecomposing] = useState(false);
+  const lastComposedParamsRef = useRef<string | null>(null);
+  const [dubProgress, setDubProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
+  });
+  const [dubError, setDubError] = useState<string | null>(null);
+  const [regeneratingCueId, setRegeneratingCueId] = useState<number | null>(null);
 
   const activeVideoFile = externalVideoFile ?? localVideoFile;
 
@@ -355,12 +395,49 @@ export function StudioNleWorkspace({
   const blurBox = useEditorStyleStore((s) => s.blurBox);
   const videoEdit = useEditorStyleStore((s) => s.videoEdit);
   const overlay = useEditorStyleStore((s) => s.overlay);
+  const dubbing = useEditorStyleStore((s) => s.dubbing);
   const setPreset = useEditorStyleStore((s) => s.setPreset);
   const updateStyle = useEditorStyleStore((s) => s.updateStyle);
   const updateBlurBox = useEditorStyleStore((s) => s.updateBlurBox);
   const updateVideoEdit = useEditorStyleStore((s) => s.updateVideoEdit);
   const updateOverlay = useEditorStyleStore((s) => s.updateOverlay);
+  const updateDubbing = useEditorStyleStore((s) => s.updateDubbing);
   const resetStyle = useEditorStyleStore((s) => s.resetStyle);
+
+  // Load cached dubbing audio from IndexedDB when switching projects
+  useEffect(() => {
+    let active = true;
+    void loadDubbingCacheForProject(project._id).then((cached) => {
+      if (!active) return;
+      if (cached) {
+        setDubClips(cached.clips);
+        setDubMasterBlob(cached.masterWavBlob);
+      } else {
+        setDubClips({});
+        setDubMasterBlob(null);
+      }
+      setDubError(null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [project._id]);
+
+  // Strict Mode-safe object URL for master dubbing WAV track
+  useEffect(() => {
+    if (!dubMasterBlob) {
+      const timer = window.setTimeout(() => setDubMasterUrl(null), 0);
+      return () => window.clearTimeout(timer);
+    }
+    const nextUrl = URL.createObjectURL(dubMasterBlob);
+    const timer = window.setTimeout(() => {
+      setDubMasterUrl(nextUrl);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(nextUrl);
+    };
+  }, [dubMasterBlob]);
 
   const outputDims = useMemo(
     () =>
@@ -372,15 +449,190 @@ export function StudioNleWorkspace({
     [videoMeta.width, videoMeta.height, videoEdit.aspectRatio],
   );
 
-  // Sync volume & mute onto <video>
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el) return;
-    el.muted = videoEdit.muted;
-    el.volume = Math.min(1, Math.max(0, videoEdit.volume));
-  }, [videoEdit.muted, videoEdit.volume, videoElement]);
-
   const cues = project.cues;
+  const translatedCuesCount = useMemo(
+    () => cues.filter((c) => cleanSubtitleForDubbing(c.vi?.trim() || '').length > 0).length,
+    [cues],
+  );
+
+  const dubDurationsByCueId = useMemo(() => {
+    const map: Record<number, number> = {};
+    for (const [idStr, clip] of Object.entries(dubClips)) {
+      map[Number(idStr)] = clip.durationMs;
+    }
+    return map;
+  }, [dubClips]);
+
+  const dubBaseSpeed = useMemo(
+    () => getDubbingBaseSpeedMultiplier(dubbing.voiceId, dubbing.ratePercent),
+    [dubbing.voiceId, dubbing.ratePercent],
+  );
+
+  const dubPlan = useMemo(
+    () =>
+      computeCueDubbingPlan(
+        cues,
+        dubDurationsByCueId,
+        dubbing.autoFit,
+        MAX_AUTO_FIT_SPEED,
+        dubBaseSpeed,
+      ),
+    [cues, dubDurationsByCueId, dubbing.autoFit, dubBaseSpeed],
+  );
+
+  const overflowCueIds = useMemo(
+    () => new Set(dubPlan.filter((p) => p.overflowMs > 0).map((p) => p.cueId)),
+    [dubPlan],
+  );
+
+  const staleDubbingCueIds = useMemo(() => {
+    const stale = new Set<number>();
+    for (const cue of cues) {
+      const text = cleanSubtitleForDubbing(cue.vi?.trim() || '');
+      if (!text) continue;
+      const expectedHash = computeDubbingCueHash(
+        text,
+        dubbing.voiceId,
+        dubbing.ratePercent,
+        dubbing.pitchHz,
+      );
+      const cached = dubClips[cue.id];
+      if (!cached || cached.hash !== expectedHash || !cached.provider) {
+        stale.add(cue.id);
+      }
+    }
+    return stale;
+  }, [cues, dubClips, dubbing.voiceId, dubbing.ratePercent, dubbing.pitchHz]);
+
+  const hasDubbingTrack = dubMasterBlob !== null && dubPlan.length > 0;
+  // Look-ahead (320ms before speech) + hold (700ms after speech) prevents original
+  // audio from spiking at sentence starts or pumping up during short pauses.
+  const isDuckingAtMs = (ms: number) =>
+    dubPlan.some((item) => ms >= item.startMs - 320 && ms <= item.endMs + 700);
+
+  // Sync volume onto <video> and <audio> (static / seek / non-ducking modes)
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    const dubEl = dubAudioRef.current;
+
+    if (videoEl) {
+      if (videoEdit.muted) {
+        videoEl.muted = true;
+      } else if (dubbing.enabled && hasDubbingTrack) {
+        if (dubbing.audioMode === 'replace') {
+          videoEl.muted = true;
+        } else if (dubbing.audioMode === 'mix') {
+          videoEl.muted = false;
+          videoEl.volume = Math.min(1, Math.max(0, dubbing.originalVolume));
+        } else {
+          // Initialize ducking level immediately on pause/seek/play start so
+          // the very first millisecond of a sentence is already ducked.
+          // While actively playing, the 60fps rAF loop below owns smooth ramping.
+          videoEl.muted = false;
+          if (!playing) {
+            const nowMs = Math.round(videoEl.currentTime * 1000);
+            const ducked = dubPlan.some(
+              (item) => nowMs >= item.startMs - 320 && nowMs <= item.endMs + 700,
+            );
+            const targetVol = ducked
+              ? dubbing.originalVolume
+              : videoEdit.volume;
+            videoEl.volume = Math.min(1, Math.max(0, targetVol));
+          }
+        }
+      } else {
+        videoEl.muted = false;
+        videoEl.volume = Math.min(1, Math.max(0, videoEdit.volume));
+      }
+    }
+
+    if (dubEl) {
+      dubEl.muted = !dubbing.enabled || !dubMasterUrl;
+      dubEl.volume = Math.min(1, Math.max(0, dubbing.dubVolume));
+    }
+  }, [
+    videoEdit.muted,
+    videoEdit.volume,
+    videoElement,
+    dubbing.enabled,
+    dubbing.audioMode,
+    dubbing.originalVolume,
+    dubbing.dubVolume,
+    dubPlan,
+    hasDubbingTrack,
+    dubMasterUrl,
+    currentTimeMs,
+    playing,
+  ]);
+
+  // 60fps smooth look-ahead Auto-Ducking ramp during active playback
+  // (eliminates the ~250ms HTML5 `timeupdate` lag that caused volume spikes at sentence starts)
+  useEffect(() => {
+    if (
+      !playing ||
+      videoEdit.muted ||
+      !dubbing.enabled ||
+      !hasDubbingTrack ||
+      dubbing.audioMode !== 'ducking'
+    ) {
+      return;
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (ts: number) => {
+      const videoEl = videoRef.current;
+      if (videoEl && !videoEl.paused) {
+        const dtMs = Math.min(60, Math.max(4, ts - lastTs));
+        lastTs = ts;
+        const nowMs = videoEl.currentTime * 1000;
+        const shouldDuck = isDuckingAtMs(nowMs);
+        const target = Math.min(
+          1,
+          Math.max(0, shouldDuck ? dubbing.originalVolume : videoEdit.volume),
+        );
+        const current = videoEl.volume;
+        const diff = target - current;
+        if (Math.abs(diff) > 0.004) {
+          // Fast smooth duck-down (~90ms), gentle rise-up (~400ms)
+          const tauMs = diff < 0 ? 90 : 400;
+          const alpha = Math.min(1, dtMs / tauMs);
+          videoEl.volume = Math.min(1, Math.max(0, current + diff * alpha));
+        } else if (current !== target) {
+          videoEl.volume = target;
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    playing,
+    videoEdit.muted,
+    videoEdit.volume,
+    dubbing.enabled,
+    dubbing.audioMode,
+    dubbing.originalVolume,
+    hasDubbingTrack,
+    dubPlan,
+  ]);
+
+  // Pause/resume dubbing audio immediately if toggled mid-playback
+  useEffect(() => {
+    const dubEl = dubAudioRef.current;
+    const videoEl = videoRef.current;
+    if (!dubEl) return;
+    if (dubbing.enabled && dubMasterUrl && playing && videoEl && !videoEl.paused) {
+      dubEl.currentTime = videoEl.currentTime;
+      void dubEl.play().catch(() => {});
+    } else if (!dubbing.enabled || !playing) {
+      dubEl.pause();
+    }
+  }, [dubbing.enabled, dubMasterUrl, playing]);
+
   const activeTimeCue = useMemo(
     () => findActiveCue(cues, currentTimeMs),
     [cues, currentTimeMs],
@@ -638,10 +890,224 @@ export function StudioNleWorkspace({
 
   const handleSeekMs = (ms: number) => {
     const el = videoRef.current;
+    const dubEl = dubAudioRef.current;
     setCurrentTimeMs(ms);
+    const targetSec = Math.max(0, ms / 1000);
     if (el && Number.isFinite(el.duration)) {
-      el.currentTime = Math.min(el.duration, Math.max(0, ms / 1000));
+      el.currentTime = Math.min(el.duration, targetSec);
     }
+    if (dubEl && Number.isFinite(dubEl.duration)) {
+      dubEl.currentTime = Math.min(dubEl.duration, targetSec);
+    }
+  };
+
+  const handleGenerateAllDubbing = async () => {
+    if (translatedCuesCount === 0) {
+      setDubError('Chưa có dòng phụ đề tiếng Việt nào để lồng tiếng.');
+      return;
+    }
+
+    const controller = new AbortController();
+    dubAbortRef.current = controller;
+    setDubGenerating(true);
+    setDubError(null);
+    setDubProgress({ done: 0, total: staleDubbingCueIds.size || translatedCuesCount });
+
+    try {
+      const {
+        clips,
+        synthesizedCount,
+        failedCueIds,
+        unifiedToVoiceId,
+      } = await synthesizeProjectDubbing({
+        cues,
+        config: dubbing,
+        existingClips: dubClips,
+        signal: controller.signal,
+        onProgress: (done, total) => setDubProgress({ done, total }),
+      });
+
+      if (controller.signal.aborted) {
+        onNotify('Đã hủy tạo giọng đọc AI.');
+        return;
+      }
+
+      const effectiveVoiceId = unifiedToVoiceId ?? dubbing.voiceId;
+      const effectiveBaseSpeed = getDubbingBaseSpeedMultiplier(
+        effectiveVoiceId,
+        dubbing.ratePercent,
+      );
+
+      const { masterWavBlob, plan } = await composeMasterDubbingWav({
+        cues,
+        clips,
+        videoDurationMs: videoMeta.durationMs,
+        autoFit: dubbing.autoFit,
+        baseSpeedMultiplier: effectiveBaseSpeed,
+      });
+
+      setDubClips(clips);
+      setDubMasterBlob(masterWavBlob);
+      lastComposedParamsRef.current = `${dubbing.ratePercent}|${dubbing.autoFit}`;
+      void saveDubbingCacheForProject(project._id, clips, masterWavBlob);
+
+      if (unifiedToVoiceId) {
+        updateDubbing({
+          voiceId: unifiedToVoiceId,
+          pitchHz: 0,
+          enabled: true,
+        });
+      } else if (!dubbing.enabled) {
+        updateDubbing({ enabled: true });
+      }
+
+      const overflowCount = plan.filter((p) => p.overflowMs > 0).length;
+      if (failedCueIds.length > 0) {
+        setDubError(
+          `Có ${failedCueIds.length} dòng tạo giọng lỗi (#${failedCueIds.slice(0, 5).join(', ')}). Bấm lại để tạo bù.`,
+        );
+      }
+      if (synthesizedCount === 0) {
+        onNotify(`Đã ghép lại track lồng tiếng (${plan.length} dòng từ cache, giữ đồng nhất tông giọng).`);
+      } else if (unifiedToVoiceId) {
+        onNotify(
+          `Edge-TTS đang tạm giới hạn nên đã đồng bộ đủ ${plan.length}/${translatedCuesCount} dòng sang 1 giọng Chị Google (đồng nhất tông giọng).`,
+        );
+      } else {
+        onNotify(
+          `Đã tạo xong giọng AI đồng nhất (${plan.length} dòng${overflowCount > 0 ? `, ${overflowCount} dòng hơi dài` : ''}).`,
+        );
+      }
+    } catch (err: unknown) {
+      if (!controller.signal.aborted) {
+        setDubError(
+          err instanceof Error
+            ? err.message
+            : 'Tạo giọng đọc lồng tiếng thất bại.',
+        );
+      }
+    } finally {
+      dubAbortRef.current = null;
+      setDubGenerating(false);
+    }
+  };
+
+  const handleRegenerateSingleCue = async (cue: SubtitleCue) => {
+    setRegeneratingCueId(cue.id);
+    setDubError(null);
+    try {
+      const { clip, provider } = await synthesizeSingleCueDubbing({
+        cue,
+        config: dubbing,
+      });
+      const nextClips = { ...dubClips, [cue.id]: clip };
+      const { masterWavBlob } = await composeMasterDubbingWav({
+        cues,
+        clips: nextClips,
+        videoDurationMs: videoMeta.durationMs,
+        autoFit: dubbing.autoFit,
+        baseSpeedMultiplier: dubBaseSpeed,
+      });
+      setDubClips(nextClips);
+      setDubMasterBlob(masterWavBlob);
+      lastComposedParamsRef.current = `${dubbing.ratePercent}|${dubbing.autoFit}`;
+      void saveDubbingCacheForProject(project._id, nextClips, masterWavBlob);
+      if (!dubbing.enabled) {
+        updateDubbing({ enabled: true });
+      }
+      onNotify(
+        provider === 'google-fallback'
+          ? `Đã cập nhật dòng #${cue.id} (tự dùng Chị Google miễn phí do Edge-TTS tạm giới hạn).`
+          : `Đã cập nhật giọng đọc AI cho dòng #${cue.id}.`,
+      );
+    } catch (err: unknown) {
+      setDubError(
+        err instanceof Error
+          ? err.message
+          : `Không tạo lại được giọng cho dòng #${cue.id}.`,
+      );
+    } finally {
+      setRegeneratingCueId(null);
+    }
+  };
+
+  // Instantly re-render Master WAV via pitch-preserving WSOLA whenever Speed or Auto-Fit
+  // changes (works for ALL 5 voices in ~0.25s with zero network requests).
+  useEffect(() => {
+    if (Object.keys(dubClips).length === 0 || dubGenerating) return;
+    const paramKey = `${dubbing.ratePercent}|${dubbing.autoFit}`;
+    if (lastComposedParamsRef.current === null) {
+      lastComposedParamsRef.current = paramKey;
+      return;
+    }
+    if (lastComposedParamsRef.current === paramKey) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setDubRecomposing(true);
+      const nextBaseSpeed = getDubbingBaseSpeedMultiplier(
+        dubbing.voiceId,
+        dubbing.ratePercent,
+      );
+      void composeMasterDubbingWav({
+        cues,
+        clips: dubClips,
+        videoDurationMs: videoMeta.durationMs,
+        autoFit: dubbing.autoFit,
+        baseSpeedMultiplier: nextBaseSpeed,
+      })
+        .then(({ masterWavBlob }) => {
+          if (cancelled) return;
+          lastComposedParamsRef.current = paramKey;
+          setDubMasterBlob(masterWavBlob);
+          void saveDubbingCacheForProject(project._id, dubClips, masterWavBlob);
+        })
+        .catch(() => {
+          // Ignore recompose errors if cancelled/empty
+        })
+        .finally(() => {
+          if (!cancelled) setDubRecomposing(false);
+        });
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    dubbing.ratePercent,
+    dubbing.autoFit,
+    dubbing.voiceId,
+    dubClips,
+    dubGenerating,
+    cues,
+    videoMeta.durationMs,
+    project._id,
+  ]);
+
+  const handleClearDubbing = async () => {
+    dubAbortRef.current?.abort();
+    lastComposedParamsRef.current = null;
+    setDubClips({});
+    setDubMasterBlob(null);
+    setDubError(null);
+    updateDubbing({ enabled: false });
+    await deleteDubbingCacheForProject(project._id);
+    onNotify('Đã xóa track lồng tiếng AI của dự án này.');
+  };
+
+  const handleDownloadDubbingAudio = () => {
+    if (!dubMasterBlob) {
+      setInspectorTab('voice');
+      onNotify('Hãy bấm "Tạo giọng đọc AI" ở tab Lồng tiếng trước khi tải audio.');
+      return;
+    }
+    const url = URL.createObjectURL(dubMasterBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.title.replace(/[^\w\-. ]+/g, '_').trim() || 'dubbing'}-ai-voice.wav`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleTogglePlay = async () => {
@@ -954,6 +1420,43 @@ export function StudioNleWorkspace({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
+                            {hasDubbingTrack ? (
+                              <button
+                                type="button"
+                                aria-label={`Tạo lại giọng AI dòng ${cue.id}`}
+                                title={
+                                  staleDubbingCueIds.has(cue.id)
+                                    ? 'Lời thoại vừa đổi — bấm để tạo lại giọng AI dòng này'
+                                    : overflowCueIds.has(cue.id)
+                                      ? 'Giọng AI hơi dài so với mốc giờ — rút gọn chữ rồi tạo lại'
+                                      : 'Tạo lại giọng AI riêng dòng này'
+                                }
+                                disabled={
+                                  dubGenerating ||
+                                  regeneratingCueId === cue.id ||
+                                  !cue.vi?.trim()
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedCueId(cue.id);
+                                  void handleRegenerateSingleCue(cue);
+                                }}
+                                className={`h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer disabled:opacity-40 ${
+                                  staleDubbingCueIds.has(cue.id)
+                                    ? 'bg-sky-accent/20 text-sky-accent hover:bg-sky-accent/30'
+                                    : overflowCueIds.has(cue.id)
+                                      ? 'bg-warning/20 text-warning hover:bg-warning/30'
+                                      : 'bg-surface-container text-on-surface-variant hover:text-coral'
+                                }`}
+                              >
+                                {regeneratingCueId === cue.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Mic className="h-3 w-3" />
+                                )}
+                              </button>
+                            ) : null}
+
                             <button
                               type="button"
                               aria-label={`Dịch lại dòng ${cue.id}`}
@@ -1169,8 +1672,23 @@ export function StudioNleWorkspace({
                     });
                   }}
                   onTimeUpdate={(e) => {
-                    const ms = Math.round(e.currentTarget.currentTime * 1000);
+                    const sec = e.currentTarget.currentTime;
+                    const ms = Math.round(sec * 1000);
                     setCurrentTimeMs(ms);
+
+                    const dubEl = dubAudioRef.current;
+                    if (
+                      dubEl &&
+                      dubbing.enabled &&
+                      dubMasterUrl &&
+                      !e.currentTarget.paused &&
+                      Number.isFinite(dubEl.duration) &&
+                      sec < dubEl.duration &&
+                      Math.abs(dubEl.currentTime - sec) > 0.18
+                    ) {
+                      dubEl.currentTime = sec;
+                    }
+
                     if (
                       videoEdit.trimEndMs !== null &&
                       ms >= videoEdit.trimEndMs &&
@@ -1182,9 +1700,21 @@ export function StudioNleWorkspace({
                   onPlay={() => {
                     setPlaying(true);
                     setPlaybackError(null);
+                    const dubEl = dubAudioRef.current;
+                    const videoEl = videoRef.current;
+                    if (dubEl && videoEl && dubbing.enabled && dubMasterUrl) {
+                      dubEl.currentTime = videoEl.currentTime;
+                      void dubEl.play().catch(() => {});
+                    }
                   }}
-                  onPause={() => setPlaying(false)}
-                  onEnded={() => setPlaying(false)}
+                  onPause={() => {
+                    setPlaying(false);
+                    dubAudioRef.current?.pause();
+                  }}
+                  onEnded={() => {
+                    setPlaying(false);
+                    dubAudioRef.current?.pause();
+                  }}
                   onError={() => {
                     setPlaying(false);
                     setPlaybackError(
@@ -2002,58 +2532,337 @@ export function StudioNleWorkspace({
             ) : null}
 
             {inspectorTab === 'voice' ? (
-              <div className="space-y-4 text-xs">
-                <h3 className="font-heading text-sm font-bold text-on-surface">
-                  Lồng tiếng AI &amp; Âm thanh
-                </h3>
+              <div className="space-y-3.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-heading text-sm font-bold text-on-surface">
+                    Lồng tiếng AI
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => updateDubbing({ enabled: !dubbing.enabled })}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                      dubbing.enabled
+                        ? 'bg-coral-container text-on-coral-container'
+                        : 'bg-surface-high text-on-surface-variant'
+                    }`}
+                  >
+                    {dubbing.enabled ? (
+                      <>
+                        <Mic className="h-3 w-3" /> Đang bật
+                      </>
+                    ) : (
+                      <>
+                        <VolumeX className="h-3 w-3" /> Đang tắt
+                      </>
+                    )}
+                  </button>
+                </div>
 
-                <label className="block space-y-1.5">
+                {/* Free TTS Voice Preset */}
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-on-surface">Âm lượng giọng gốc</span>
-                    <button
-                      type="button"
-                      onClick={() => updateVideoEdit({ muted: !videoEdit.muted })}
-                      className="inline-flex items-center gap-1 rounded-full bg-surface-high px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
-                    >
-                      {videoEdit.muted ? (
-                        <>
-                          <VolumeX className="h-3 w-3 text-coral" /> Tắt tiếng
-                        </>
-                      ) : (
-                        <>
-                          <Volume2 className="h-3 w-3 text-primary" />{' '}
-                          {Math.round(videoEdit.volume * 100)}%
-                        </>
-                      )}
-                    </button>
+                    <span className="text-on-surface-variant">
+                      Giọng đọc (Miễn phí · 0 token)
+                    </span>
                   </div>
+                  <Select
+                    value={dubbing.voiceId}
+                    onValueChange={(value) => {
+                      if (!value) return;
+                      const preset = DUBBING_VOICE_PRESETS.find((v) => v.id === value);
+                      updateDubbing({
+                        voiceId: value,
+                        ...(preset
+                          ? {
+                              ratePercent: preset.defaultRatePercent,
+                              pitchHz: preset.defaultPitchHz,
+                            }
+                          : {}),
+                      });
+                    }}
+                  >
+                    <SelectTrigger className="w-full h-8 rounded-lg border-0 bg-surface-high text-xs text-on-surface">
+                      <SelectValue>
+                        {DUBBING_VOICE_PRESETS.find((v) => v.id === dubbing.voiceId)
+                          ?.label ?? DUBBING_VOICE_PRESETS[0]!.label}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {DUBBING_VOICE_PRESETS.map((preset) => (
+                        <SelectItem key={preset.id} value={preset.id}>
+                          {preset.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[10px] leading-snug text-on-surface-variant">
+                    {dubbing.voiceId === 'google_vi_female'
+                      ? 'Ổn định 100%, đồng nhất 1 giọng & giữ nguyên tông khi khớp nhịp.'
+                      : 'Tự đồng bộ toàn bộ về 1 giọng miễn phí nếu Edge-TTS bị giới hạn giữa chừng.'}
+                  </p>
+                </div>
+
+                {/* Rate & Pitch sliders */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="block space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-on-surface-variant">Tốc độ</span>
+                      <span className="font-mono text-primary tabular-nums">
+                        {dubbing.ratePercent >= 0
+                          ? `+${dubbing.ratePercent}%`
+                          : `${dubbing.ratePercent}%`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-30}
+                      max={50}
+                      step={5}
+                      value={dubbing.ratePercent}
+                      onChange={(e) =>
+                        updateDubbing({ ratePercent: Number(e.target.value) })
+                      }
+                      className="w-full accent-primary"
+                    />
+                  </label>
+
+                  <label
+                    className={`block space-y-1 ${
+                      dubbing.voiceId === 'google_vi_female' ? 'opacity-45' : ''
+                    }`}
+                  >
+                    <div className="flex justify-between">
+                      <span className="text-on-surface-variant">Cao độ</span>
+                      <span className="font-mono text-primary tabular-nums">
+                        {dubbing.voiceId === 'google_vi_female'
+                          ? 'Mặc định'
+                          : dubbing.pitchHz >= 0
+                            ? `+${dubbing.pitchHz}Hz`
+                            : `${dubbing.pitchHz}Hz`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-15}
+                      max={15}
+                      step={1}
+                      disabled={dubbing.voiceId === 'google_vi_female'}
+                      value={dubbing.pitchHz}
+                      onChange={(e) =>
+                        updateDubbing({ pitchHz: Number(e.target.value) })
+                      }
+                      className="w-full accent-primary"
+                    />
+                  </label>
+                </div>
+
+                {/* Auto-Fit option */}
+                <label className="flex items-start gap-2 rounded-xl bg-surface-container px-2.5 py-2 cursor-pointer">
                   <input
-                    type="range"
-                    min={0}
-                    max={2}
-                    step={0.05}
-                    disabled={videoEdit.muted}
-                    value={videoEdit.volume}
-                    onChange={(e) =>
-                      updateVideoEdit({ volume: Number(e.target.value) })
-                    }
-                    className="w-full accent-primary"
+                    type="checkbox"
+                    checked={dubbing.autoFit}
+                    onChange={(e) => updateDubbing({ autoFit: e.target.checked })}
+                    className="mt-0.5 h-3.5 w-3.5 rounded accent-primary shrink-0"
                   />
+                  <span className="text-[11px] leading-snug text-on-surface">
+                    Tự khớp nhịp mượt (không cắt chữ cuối · giữ nguyên tông giọng)
+                  </span>
                 </label>
 
-                <button
-                  type="button"
-                  disabled={cues.length === 0}
-                  onClick={() => setDubbingOpen(true)}
-                  className="w-full rounded-full bg-coral py-2.5 px-4 text-xs font-semibold text-[#400010] hover:opacity-90 disabled:opacity-45 cursor-pointer"
-                >
-                  Tạo giọng đọc AI ({cues.length} dòng)
-                </button>
+                {/* Primary Generate / Cancel CTA */}
+                <div className="space-y-2">
+                  {dubGenerating ? (
+                    <div className="space-y-1.5 rounded-xl bg-surface-container p-2.5 border border-coral/40">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-coral">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Đang tạo giọng ({dubProgress.done}/{dubProgress.total})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => dubAbortRef.current?.abort()}
+                          className="inline-flex items-center gap-0.5 rounded-full bg-surface-high px-2 py-0.5 text-[10px] font-semibold text-on-surface hover:bg-surface-highest cursor-pointer"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                          Hủy
+                        </button>
+                      </div>
+                      <Progress
+                        value={
+                          dubProgress.total > 0
+                            ? Math.round((dubProgress.done / dubProgress.total) * 100)
+                            : 5
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={translatedCuesCount === 0}
+                      onClick={() => void handleGenerateAllDubbing()}
+                      className="w-full rounded-full bg-coral py-2 px-4 text-xs font-semibold text-[#400010] hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                    >
+                      {hasDubbingTrack && staleDubbingCueIds.size > 0
+                        ? `Cập nhật ${staleDubbingCueIds.size} dòng mới`
+                        : hasDubbingTrack
+                          ? `Ghép lại giọng AI (${translatedCuesCount} dòng)`
+                          : `Tạo giọng đọc AI (${translatedCuesCount} dòng)`}
+                    </button>
+                  )}
 
-                <p className="text-[11px] text-on-surface-variant leading-relaxed">
-                  Sử dụng giọng đọc tiếng Việt miễn phí (Hoài My / Nam Minh Neural)
-                  qua Edge-TTS. Bạn có thể tải MP3 về và ghép trong trình xuất video.
-                </p>
+                  {hasDubbingTrack ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-container px-2.5 py-1.5 text-[11px]">
+                      <span className="text-on-surface-variant truncate inline-flex items-center gap-1">
+                        {dubRecomposing ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin text-primary shrink-0" />
+                            <span>Đang khớp tốc độ ({dubBaseSpeed.toFixed(2)}×)...</span>
+                          </>
+                        ) : (
+                          <>
+                            Đã tạo <strong className="text-primary">{dubPlan.length}</strong>/{translatedCuesCount} dòng · {dubBaseSpeed.toFixed(2)}×
+                          </>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleDownloadDubbingAudio}
+                          title="Tải file audio lồng tiếng đã khớp mốc"
+                          className="h-6 w-6 rounded-full bg-surface-high text-primary hover:bg-surface-highest inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Download className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleClearDubbing()}
+                          title="Xóa track lồng tiếng AI"
+                          className="h-6 w-6 rounded-full bg-surface-high text-on-surface-variant hover:text-coral inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {dubError ? (
+                    <p className="rounded-lg border border-coral/40 bg-coral-container/40 px-2.5 py-1.5 text-[11px] text-on-coral-container">
+                      {dubError}
+                    </p>
+                  ) : null}
+                </div>
+
+                {/* Audio Mixing & Ducking Controls */}
+                <div className="border-t border-outline-variant/60 pt-3 space-y-3">
+                  <div className="space-y-1.5">
+                    <span className="block text-on-surface-variant">
+                      Chế độ trộn âm thanh
+                    </span>
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-surface-container">
+                      {(
+                        [
+                          ['ducking', 'Tự hạ gốc'],
+                          ['mix', 'Trộn nhẹ'],
+                          ['replace', 'Tắt gốc'],
+                        ] as Array<[DubbingAudioMode, string]>
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => updateDubbing({ audioMode: mode })}
+                          className={`py-1 rounded-full text-[10px] font-semibold transition-colors cursor-pointer ${
+                            dubbing.audioMode === mode
+                              ? 'bg-primary text-primary-foreground'
+                              : 'text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-on-surface-variant">Âm lượng giọng AI</span>
+                      <span className="font-mono text-primary tabular-nums">
+                        {Math.round(dubbing.dubVolume * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={dubbing.dubVolume}
+                      onChange={(e) =>
+                        updateDubbing({ dubVolume: Number(e.target.value) })
+                      }
+                      className="w-full accent-primary"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-on-surface-variant">
+                        {dubbing.enabled && hasDubbingTrack
+                          ? dubbing.audioMode === 'ducking'
+                            ? 'Tiếng gốc khi AI đọc'
+                            : 'Âm lượng tiếng gốc'
+                          : 'Âm lượng video gốc'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateVideoEdit({ muted: !videoEdit.muted })}
+                        className="inline-flex items-center gap-1 rounded-full bg-surface-high px-2 py-0.5 text-[10px] font-semibold cursor-pointer"
+                      >
+                        {videoEdit.muted ||
+                        (dubbing.enabled && dubbing.audioMode === 'replace') ? (
+                          <>
+                            <VolumeX className="h-3 w-3 text-coral" /> Tắt
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="h-3 w-3 text-primary" />{' '}
+                            {Math.round(
+                              (dubbing.enabled && hasDubbingTrack
+                                ? dubbing.originalVolume
+                                : videoEdit.volume) * 100,
+                            )}
+                            %
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {dubbing.enabled && hasDubbingTrack ? (
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        disabled={videoEdit.muted || dubbing.audioMode === 'replace'}
+                        value={dubbing.originalVolume}
+                        onChange={(e) =>
+                          updateDubbing({ originalVolume: Number(e.target.value) })
+                        }
+                        className="w-full accent-primary"
+                      />
+                    ) : (
+                      <input
+                        type="range"
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        disabled={videoEdit.muted}
+                        value={videoEdit.volume}
+                        onChange={(e) =>
+                          updateVideoEdit({ volume: Number(e.target.value) })
+                        }
+                        className="w-full accent-primary"
+                      />
+                    )}
+                  </label>
+                </div>
               </div>
             ) : null}
           </div>
@@ -2082,16 +2891,44 @@ export function StudioNleWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => setDubbingOpen(true)}
+                onClick={handleDownloadDubbingAudio}
                 disabled={cues.length === 0}
                 className="rounded-lg bg-surface-high py-1.5 text-center font-mono text-xs text-primary hover:bg-surface-highest disabled:opacity-45 transition-colors cursor-pointer"
+                title={
+                  hasDubbingTrack
+                    ? 'Tải file audio lồng tiếng đã khớp mốc thời gian (.WAV)'
+                    : 'Mở tab Lồng tiếng để tạo giọng đọc AI'
+                }
               >
-                MP3
+                {hasDubbingTrack ? '.WAV' : 'VOICE'}
               </button>
             </div>
           </div>
         </aside>
       </div>
+
+      {/* Hidden synchronized AI Dubbing audio element */}
+      {dubMasterUrl ? (
+        <audio
+          ref={dubAudioRef}
+          src={dubMasterUrl}
+          preload="auto"
+          className="hidden"
+          onLoadedMetadata={(e) => {
+            const v = videoRef.current;
+            if (!v) return;
+            if (
+              Number.isFinite(e.currentTarget.duration) &&
+              v.currentTime < e.currentTarget.duration
+            ) {
+              e.currentTarget.currentTime = v.currentTime;
+            }
+            if (!v.paused && dubbing.enabled) {
+              void e.currentTarget.play().catch(() => {});
+            }
+          }}
+        />
+      ) : null}
 
       {/* BOTTOM FULL-WIDTH TIMELINE DOCK */}
       <WaveformTimeline
@@ -2100,6 +2937,9 @@ export function StudioNleWorkspace({
         cues={cues}
         activeCueId={focusedCue?.id ?? null}
         currentTimeMs={currentTimeMs}
+        dubbingEnabled={dubbing.enabled}
+        dubbingPlan={dubPlan}
+        staleDubbingCueIds={staleDubbingCueIds}
         onSeekMs={handleSeekMs}
         onSelectCue={(id) => setSelectedCueId(id)}
         onUpdateCueTiming={(cueId, startMs, endMs) => {
@@ -2148,8 +2988,11 @@ export function StudioNleWorkspace({
       <VideoBurnInDialog
         open={burnOpen}
         onOpenChange={setBurnOpen}
+        projectId={project._id}
         videoFile={activeVideoFile}
         logoFile={logoFile}
+        dubbingBlob={dubMasterBlob}
+        dubbingConfig={dubbing}
         videoWidth={videoMeta.width}
         videoHeight={videoMeta.height}
         projectTitle={project.title}
@@ -2158,6 +3001,9 @@ export function StudioNleWorkspace({
         blurBox={blurBox}
         videoEdit={videoEdit}
         overlay={overlay}
+        geminiApiKey={geminiApiKey}
+        initialYoutubeMetadata={project.youtubeMetadata ?? null}
+        onYoutubeMetadataChange={onYoutubeMetadataChange}
       />
 
       <HardsubOcrDialog
@@ -2173,12 +3019,6 @@ export function StudioNleWorkspace({
             true,
           );
         }}
-      />
-
-      <DubbingDialog
-        open={dubbingOpen}
-        onOpenChange={setDubbingOpen}
-        cues={cues}
       />
     </div>
   );

@@ -56,6 +56,88 @@ export interface OverlayConfig {
   logoOpacity: number;
 }
 
+export type DubbingAudioMode = 'ducking' | 'mix' | 'replace';
+
+export interface DubbingConfig {
+  enabled: boolean;
+  voiceId: string;
+  ratePercent: number;
+  pitchHz: number;
+  dubVolume: number;
+  originalVolume: number;
+  autoFit: boolean;
+  audioMode: DubbingAudioMode;
+}
+
+export interface DubbingVoicePreset {
+  id: string;
+  label: string;
+  description: string;
+  gender: 'female' | 'male';
+  provider: 'edge' | 'google';
+  defaultRatePercent: number;
+  defaultPitchHz: number;
+}
+
+export const DUBBING_VOICE_PRESETS: DubbingVoicePreset[] = [
+  {
+    id: 'google_vi_female',
+    label: 'Chị Google — Nữ ổn định (Siêu nhanh)',
+    description: 'Miễn phí, ổn định 100%, không bị giới hạn tốc độ hàng loạt',
+    gender: 'female',
+    provider: 'google',
+    defaultRatePercent: 5,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'hoaimy_natural',
+    label: 'Hoài My — Nữ tự nhiên',
+    description: 'Mềm mại, tự nhiên cho vlog & đời sống (Edge-TTS)',
+    gender: 'female',
+    provider: 'edge',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'hoaimy_review',
+    label: 'Hoài My — Nữ review nhanh',
+    description: 'Giọng sáng, nhịp nhanh cho Douyin & TikTok (Edge-TTS)',
+    gender: 'female',
+    provider: 'edge',
+    defaultRatePercent: 10,
+    defaultPitchHz: 6,
+  },
+  {
+    id: 'namminh_warm',
+    label: 'Nam Minh — Nam trầm ấm',
+    description: 'Chuẩn review phim, phân tích & tài liệu (Edge-TTS)',
+    gender: 'male',
+    provider: 'edge',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'namminh_drama',
+    label: 'Nam Minh — Nam kể chuyện',
+    description: 'Giọng trầm sâu cho cổ trang & kịch tính (Edge-TTS)',
+    gender: 'male',
+    provider: 'edge',
+    defaultRatePercent: 5,
+    defaultPitchHz: -8,
+  },
+];
+
+export const DEFAULT_DUBBING_CONFIG: DubbingConfig = {
+  enabled: false,
+  voiceId: 'hoaimy_natural',
+  ratePercent: 0,
+  pitchHz: 0,
+  dubVolume: 1,
+  originalVolume: 0.2,
+  autoFit: true,
+  audioMode: 'ducking',
+};
+
 export interface SubtitleStylePreset {
   id: string;
   label: string;
@@ -746,6 +828,8 @@ export function buildFfmpegBurnInArgs(params: {
   videoEdit: VideoEditConfig;
   overlay: OverlayConfig;
   logoName?: string;
+  dubbingName?: string;
+  dubbingConfig?: DubbingConfig;
   videoWidth: number;
   videoHeight: number;
   fontsDir?: string;
@@ -758,6 +842,8 @@ export function buildFfmpegBurnInArgs(params: {
     videoEdit,
     overlay,
     logoName,
+    dubbingName,
+    dubbingConfig,
     videoWidth,
     videoHeight,
     fontsDir,
@@ -783,6 +869,17 @@ export function buildFfmpegBurnInArgs(params: {
   args.push('-i', inputName);
   if (logoName) {
     args.push('-i', logoName);
+  }
+  const useDubbing = Boolean(dubbingName && dubbingConfig?.enabled);
+  const dubInputIdx = logoName ? 2 : 1;
+  if (useDubbing && dubbingName) {
+    if (videoEdit.trimStartMs > 0) {
+      args.push('-ss', (videoEdit.trimStartMs / 1000).toFixed(3));
+    }
+    if (videoEdit.trimEndMs !== null && videoEdit.trimEndMs > videoEdit.trimStartMs) {
+      args.push('-to', (videoEdit.trimEndMs / 1000).toFixed(3));
+    }
+    args.push('-i', dubbingName);
   }
 
   const filterParts: string[] = [];
@@ -839,18 +936,60 @@ export function buildFfmpegBurnInArgs(params: {
     : `subtitles=${assName}`;
   filterParts.push(`[${currentLabel}]${subtitlesFilter}[vout]`);
 
-  args.push('-filter_complex', filterParts.join(';'), '-map', '[vout]');
+  // Step 5: Audio mixing (optional AI dubbing + ducking/mix/replace)
+  if (useDubbing && dubbingConfig) {
+    const dubVol = clamp(dubbingConfig.dubVolume, 0, 2).toFixed(2);
+    const origVol = clamp(dubbingConfig.originalVolume, 0, 1).toFixed(2);
+    const baseOrigVol = clamp(videoEdit.volume, 0, 2).toFixed(2);
 
-  // Audio handling: mute or adjust volume
-  if (videoEdit.muted) {
-    args.push('-an');
-  } else {
-    args.push('-map', '0:a?');
-    if (Math.abs(videoEdit.volume - 1) > 0.01) {
-      args.push('-af', `volume=${clamp(videoEdit.volume, 0, 2).toFixed(2)}`);
-      args.push('-c:a', 'aac', '-b:a', '128k');
+    if (videoEdit.muted || dubbingConfig.audioMode === 'replace') {
+      filterParts.push(`[${dubInputIdx}:a]volume=${dubVol}[aout]`);
+    } else if (dubbingConfig.audioMode === 'ducking') {
+      const ratio = clamp(
+        Math.round(1 / Math.max(0.08, dubbingConfig.originalVolume)),
+        2,
+        14,
+      );
+      filterParts.push(
+        `[0:a]volume=${baseOrigVol}[orig_a]`,
+        `[${dubInputIdx}:a]volume=${dubVol},asplit=2[dub_sc][dub_mix]`,
+        `[orig_a][dub_sc]sidechaincompress=threshold=0.012:ratio=${ratio}:attack=5:release=750:knee=4[ducked]`,
+        `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+      );
     } else {
-      args.push('-c:a', 'copy');
+      filterParts.push(
+        `[0:a]volume=${origVol}[orig_a]`,
+        `[${dubInputIdx}:a]volume=${dubVol}[dub_a]`,
+        `[orig_a][dub_a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+      );
+    }
+
+    args.push(
+      '-filter_complex',
+      filterParts.join(';'),
+      '-map',
+      '[vout]',
+      '-map',
+      '[aout]',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-shortest',
+    );
+  } else {
+    args.push('-filter_complex', filterParts.join(';'), '-map', '[vout]');
+
+    if (videoEdit.muted) {
+      args.push('-an');
+    } else {
+      args.push('-map', '0:a?');
+      if (Math.abs(videoEdit.volume - 1) > 0.01) {
+        args.push('-af', `volume=${clamp(videoEdit.volume, 0, 2).toFixed(2)}`);
+        args.push('-c:a', 'aac', '-b:a', '128k');
+      } else {
+        args.push('-c:a', 'copy');
+      }
     }
   }
 
@@ -870,26 +1009,105 @@ export function buildFfmpegBurnInArgs(params: {
 }
 
 /**
- * Fast audio-only remux args for Hybrid export (WebCodecs GPU video + original audio).
- * Uses `-c:v copy` so video frames are untouched and merging takes ~0.5–1 second.
+ * Fast audio-only remux/mix args for Hybrid export (WebCodecs GPU video + original audio + optional AI dubbing).
+ * Uses `-c:v copy` so video frames are untouched and merging takes ~0.5–1.5 seconds.
  */
 export function buildFfmpegAudioMuxArgs(params: {
   videoOnlyName: string;
   originalInputName: string;
   outputName: string;
   videoEdit: VideoEditConfig;
+  dubbingName?: string;
+  dubbingConfig?: DubbingConfig;
 }): string[] {
-  const { videoOnlyName, originalInputName, outputName, videoEdit } = params;
+  const {
+    videoOnlyName,
+    originalInputName,
+    outputName,
+    videoEdit,
+    dubbingName,
+    dubbingConfig,
+  } = params;
+
+  const useDubbing = Boolean(dubbingName && dubbingConfig?.enabled);
   const args: string[] = ['-i', videoOnlyName];
 
+  const trimArgs: string[] = [];
   if (videoEdit.trimStartMs > 0) {
-    args.push('-ss', (videoEdit.trimStartMs / 1000).toFixed(3));
+    trimArgs.push('-ss', (videoEdit.trimStartMs / 1000).toFixed(3));
   }
   if (videoEdit.trimEndMs !== null && videoEdit.trimEndMs > videoEdit.trimStartMs) {
-    args.push('-to', (videoEdit.trimEndMs / 1000).toFixed(3));
+    trimArgs.push('-to', (videoEdit.trimEndMs / 1000).toFixed(3));
   }
-  args.push('-i', originalInputName);
 
+  if (useDubbing && dubbingName && dubbingConfig) {
+    const dubVol = clamp(dubbingConfig.dubVolume, 0, 2).toFixed(2);
+    const origVol = clamp(dubbingConfig.originalVolume, 0, 1).toFixed(2);
+    const baseOrigVol = clamp(videoEdit.volume, 0, 2).toFixed(2);
+
+    if (videoEdit.muted || dubbingConfig.audioMode === 'replace') {
+      args.push(...trimArgs, '-i', dubbingName);
+      args.push(
+        '-filter_complex',
+        `[1:a]volume=${dubVol}[aout]`,
+        '-map',
+        '0:v:0',
+        '-map',
+        '[aout]',
+        '-c:v',
+        'copy',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-shortest',
+        '-movflags',
+        '+faststart',
+        outputName,
+      );
+      return args;
+    }
+
+    // Input 1 = original video (for audio), Input 2 = AI dubbing WAV
+    args.push(...trimArgs, '-i', originalInputName);
+    args.push(...trimArgs, '-i', dubbingName);
+
+    const filterComplex =
+      dubbingConfig.audioMode === 'ducking'
+        ? [
+            `[1:a]volume=${baseOrigVol}[orig_a]`,
+            `[2:a]volume=${dubVol},asplit=2[dub_sc][dub_mix]`,
+            `[orig_a][dub_sc]sidechaincompress=threshold=0.012:ratio=${clamp(Math.round(1 / Math.max(0.08, dubbingConfig.originalVolume)), 2, 14)}:attack=5:release=750:knee=4[ducked]`,
+            `[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+          ].join(';')
+        : [
+            `[1:a]volume=${origVol}[orig_a]`,
+            `[2:a]volume=${dubVol}[dub_a]`,
+            `[orig_a][dub_a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+          ].join(';');
+
+    args.push(
+      '-filter_complex',
+      filterComplex,
+      '-map',
+      '0:v:0',
+      '-map',
+      '[aout]',
+      '-c:v',
+      'copy',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-shortest',
+      '-movflags',
+      '+faststart',
+      outputName,
+    );
+    return args;
+  }
+
+  args.push(...trimArgs, '-i', originalInputName);
   args.push('-map', '0:v:0', '-map', '1:a?', '-c:v', 'copy');
 
   if (Math.abs(videoEdit.volume - 1) > 0.01) {

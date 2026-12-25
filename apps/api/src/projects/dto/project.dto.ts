@@ -67,6 +67,10 @@ export class UpdateProjectMetaDto {
   @IsOptional()
   @IsObject()
   studioConfig?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  youtubeMetadata?: Record<string, unknown>;
 }
 
 export class CueUpdateItemDto {
@@ -183,6 +187,20 @@ export class RewriteCueDto {
   @IsOptional()
   @IsIn(PRESET_IDS)
   preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
+
+export class GenerateYoutubeMetadataDto {
+  @IsOptional()
+  @IsIn(['shorts', 'long'])
+  format?: 'shorts' | 'long';
+
+  @IsOptional()
+  @IsIn(['curiosity', 'storytelling', 'educational', 'entertainment'])
+  tone?: 'curiosity' | 'storytelling' | 'educational' | 'entertainment';
 
   @IsOptional()
   @IsString()

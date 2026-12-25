@@ -2,42 +2,163 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
 export const TTS_ENGINE = Symbol('TTS_ENGINE');
+export const GOOGLE_TTS_ENGINE = Symbol('GOOGLE_TTS_ENGINE');
+
+export type DubbingProvider = 'edge' | 'google' | 'google-fallback';
 
 export interface DubbingVoice {
   id: string;
+  provider: 'edge' | 'google';
+  edgeVoice: string;
   label: string;
+  description: string;
   gender: 'female' | 'male';
   locale: string;
+  defaultRatePercent: number;
+  defaultPitchHz: number;
 }
 
 export const VIETNAMESE_VOICES: DubbingVoice[] = [
   {
-    id: 'vi-VN-HoaiMyNeural',
-    label: 'Hoài My (Nữ — Tự nhiên)',
+    id: 'hoaimy_natural',
+    provider: 'edge',
+    edgeVoice: 'vi-VN-HoaiMyNeural',
+    label: 'Hoài My — Nữ tự nhiên',
+    description: 'Mềm mại, tự nhiên cho vlog & đời sống (Edge-TTS)',
     gender: 'female',
     locale: 'vi-VN',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
   },
   {
-    id: 'vi-VN-NamMinhNeural',
-    label: 'Nam Minh (Nam — Trầm ấm)',
+    id: 'hoaimy_review',
+    provider: 'edge',
+    edgeVoice: 'vi-VN-HoaiMyNeural',
+    label: 'Hoài My — Nữ review nhanh',
+    description: 'Giọng sáng, nhịp nhanh cho Douyin & TikTok (Edge-TTS)',
+    gender: 'female',
+    locale: 'vi-VN',
+    defaultRatePercent: 10,
+    defaultPitchHz: 6,
+  },
+  {
+    id: 'namminh_warm',
+    provider: 'edge',
+    edgeVoice: 'vi-VN-NamMinhNeural',
+    label: 'Nam Minh — Nam trầm ấm',
+    description: 'Chuẩn review phim, phân tích & tài liệu (Edge-TTS)',
     gender: 'male',
     locale: 'vi-VN',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'namminh_drama',
+    provider: 'edge',
+    edgeVoice: 'vi-VN-NamMinhNeural',
+    label: 'Nam Minh — Nam kể chuyện',
+    description: 'Giọng trầm sâu cho cổ trang & kịch tính (Edge-TTS)',
+    gender: 'male',
+    locale: 'vi-VN',
+    defaultRatePercent: 5,
+    defaultPitchHz: -8,
+  },
+  {
+    id: 'google_vi_female',
+    provider: 'google',
+    edgeVoice: 'google-vi-female',
+    label: 'Chị Google — Nữ ổn định (Siêu nhanh)',
+    description: 'Miễn phí 100%, không bị giới hạn tốc độ, ổn định cho video dài',
+    gender: 'female',
+    locale: 'vi-VN',
+    defaultRatePercent: 5,
+    defaultPitchHz: 0,
   },
 ];
 
-export interface TtsEngine {
-  synthesizeMp3(text: string, voice: string, rate: string): Promise<Buffer>;
+export interface TtsSynthesizeOptions {
+  voice: string;
+  rate: string;
+  pitch: string;
 }
 
+export interface TtsEngine {
+  synthesizeMp3(text: string, options: TtsSynthesizeOptions): Promise<Buffer>;
+}
+
+export interface GoogleTtsEngine {
+  synthesizeMp3(text: string): Promise<Buffer>;
+}
+
+/**
+ * Splits long Vietnamese text into <=180-character chunks at punctuation or
+ * word boundaries to stay safely under Google Translate TTS URL limits.
+ */
+export function splitGoogleTtsChunks(text: string, maxChars: number = 180): string[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxChars) return [cleaned];
+
+  const words = cleaned.split(/\s+/);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (current && candidate.length > maxChars) {
+      chunks.push(current);
+      current = word;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+const defaultGoogleTtsEngine: GoogleTtsEngine = {
+  synthesizeMp3: async (text: string) => {
+    const parts = splitGoogleTtsChunks(text, 180);
+    const buffers: Buffer[] = [];
+
+    for (const part of parts) {
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=${encodeURIComponent(part)}`;
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Referer: 'https://translate.google.com/',
+        },
+      });
+      if (!response.ok) {
+        throw new Error(`Google TTS HTTP ${response.status}`);
+      }
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (buf.length === 0) {
+        throw new Error('Google TTS returned empty audio buffer.');
+      }
+      buffers.push(buf);
+    }
+
+    return Buffer.concat(buffers);
+  },
+};
+
 const defaultEdgeTtsEngine: TtsEngine = {
-  synthesizeMp3: async (text, voice, rate) => {
-    const tts = new MsEdgeTTS({ connectionTimeoutMs: 10_000, synthesisTimeoutMs: 30_000 });
+  synthesizeMp3: async (text, options) => {
+    const tts = new MsEdgeTTS({
+      connectionTimeoutMs: 12_000,
+      synthesisTimeoutMs: 25_000,
+    });
     try {
       await tts.setMetadata(
-        voice,
+        options.voice,
         OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3,
       );
-      const { audioStream } = tts.toStream(text, { rate });
+      const { audioStream } = tts.toStream(text, {
+        rate: options.rate,
+        pitch: options.pitch,
+      });
       const chunks: Buffer[] = [];
 
       await new Promise<void>((resolve, reject) => {
@@ -48,50 +169,206 @@ const defaultEdgeTtsEngine: TtsEngine = {
         audioStream.on('error', (err: Error) => reject(err));
       });
 
-      return Buffer.concat(chunks);
+      const buffer = Buffer.concat(chunks);
+      if (buffer.length === 0) {
+        throw new Error('Edge-TTS returned empty audio stream.');
+      }
+      return buffer;
     } finally {
       tts.close();
     }
   },
 };
 
+export function sanitizeTtsText(raw: string): string {
+  return raw
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/[<>&]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function normalizeRate(ratePercent?: number): string {
   const safe = Math.min(50, Math.max(-50, Math.round(ratePercent ?? 0)));
   return safe >= 0 ? `+${safe}%` : `${safe}%`;
 }
 
+function normalizePitch(pitchHz?: number): string {
+  const safe = Math.min(25, Math.max(-25, Math.round(pitchHz ?? 0)));
+  return safe >= 0 ? `+${safe}Hz` : `${safe}Hz`;
+}
+
+function resolveVoicePreset(requested?: string): DubbingVoice {
+  const byPreset = VIETNAMESE_VOICES.find((v) => v.id === requested);
+  if (byPreset) return byPreset;
+
+  const byRawEdgeVoice = VIETNAMESE_VOICES.find(
+    (v) => v.edgeVoice === requested,
+  );
+  if (byRawEdgeVoice) return byRawEdgeVoice;
+
+  return VIETNAMESE_VOICES[0]!;
+}
+
 @Injectable()
 export class DubbingService {
-  private readonly engine: TtsEngine;
+  private readonly edgeEngine: TtsEngine;
+  private readonly googleEngine: GoogleTtsEngine;
+  private readonly isCustomEdgeEngine: boolean;
+  private edgeQueueTail: Promise<unknown> = Promise.resolve();
+  private lastEdgeCallAt = 0;
+  private edgeConsecutiveFailures = 0;
+  private edgeCooldownUntil = 0;
 
-  constructor(@Optional() @Inject(TTS_ENGINE) engine?: TtsEngine) {
-    this.engine = engine ?? defaultEdgeTtsEngine;
+  constructor(
+    @Optional() @Inject(TTS_ENGINE) edgeEngine?: TtsEngine,
+    @Optional() @Inject(GOOGLE_TTS_ENGINE) googleEngine?: GoogleTtsEngine,
+  ) {
+    this.isCustomEdgeEngine = Boolean(edgeEngine);
+    this.edgeEngine = edgeEngine ?? defaultEdgeTtsEngine;
+    this.googleEngine = googleEngine ?? defaultGoogleTtsEngine;
   }
 
   listVoices(): DubbingVoice[] {
     return VIETNAMESE_VOICES;
   }
 
+  /**
+   * Serializes Edge-TTS WebSocket handshakes with polite pacing to avoid
+   * Microsoft Bing per-IP throttling drops (`no turn.end received`).
+   */
+  private enqueueEdgeCall<T>(task: () => Promise<T>): Promise<T> {
+    if (this.isCustomEdgeEngine) {
+      return task();
+    }
+    const run = this.edgeQueueTail.then(async () => {
+      const elapsed = Date.now() - this.lastEdgeCallAt;
+      const minGapMs = 280;
+      if (elapsed < minGapMs) {
+        await new Promise((r) => setTimeout(r, minGapMs - elapsed));
+      }
+      try {
+        return await task();
+      } finally {
+        this.lastEdgeCallAt = Date.now();
+      }
+    });
+    this.edgeQueueTail = run.catch(() => undefined);
+    return run;
+  }
+
   async synthesizeText(params: {
     text: string;
     voice?: string;
     ratePercent?: number;
-  }): Promise<{ buffer: Buffer; mimeType: string; voice: string }> {
-    const cleanText = params.text.replace(/\*([^*]+)\*/g, '$1').trim();
+    pitchHz?: number;
+    allowFallback?: boolean;
+  }): Promise<{
+    buffer: Buffer;
+    mimeType: string;
+    voice: string;
+    presetId: string;
+    provider: DubbingProvider;
+  }> {
+    const cleanText = sanitizeTtsText(params.text);
     if (!cleanText) {
       throw new Error('Text for AI dubbing cannot be empty.');
     }
 
-    const voice = VIETNAMESE_VOICES.some((v) => v.id === params.voice)
-      ? params.voice!
-      : VIETNAMESE_VOICES[0]!.id;
-    const rate = normalizeRate(params.ratePercent);
+    const preset = resolveVoicePreset(params.voice);
 
-    const buffer = await this.engine.synthesizeMp3(cleanText, voice, rate);
-    return {
-      buffer,
-      mimeType: 'audio/mpeg',
-      voice,
+    // Direct Google TTS preset (free, zero Gemini tokens, immune to Edge throttling)
+    if (preset.provider === 'google') {
+      const buffer = await this.googleEngine.synthesizeMp3(cleanText);
+      return {
+        buffer,
+        mimeType: 'audio/mpeg',
+        voice: preset.edgeVoice,
+        presetId: preset.id,
+        provider: 'google',
+      };
+    }
+
+    const effectiveRate =
+      params.ratePercent !== undefined
+        ? params.ratePercent
+        : preset.defaultRatePercent;
+    const effectivePitch =
+      params.pitchHz !== undefined ? params.pitchHz : preset.defaultPitchHz;
+
+    const options: TtsSynthesizeOptions = {
+      voice: preset.edgeVoice,
+      rate: normalizeRate(effectiveRate),
+      pitch: normalizePitch(effectivePitch),
     };
+
+    // Circuit-breaker: if Microsoft Edge-TTS just throttled this IP twice in a row,
+    // route directly to free Google TTS during the 60s cooldown so a 37-line batch
+    // finishes in ~10s instead of stalling for minutes.
+    if (
+      !this.isCustomEdgeEngine &&
+      params.allowFallback !== false &&
+      Date.now() < this.edgeCooldownUntil
+    ) {
+      const fallbackBuffer = await this.googleEngine.synthesizeMp3(cleanText);
+      return {
+        buffer: fallbackBuffer,
+        mimeType: 'audio/mpeg',
+        voice: preset.edgeVoice,
+        presetId: preset.id,
+        provider: 'google-fallback',
+      };
+    }
+
+    const retryDelays = this.isCustomEdgeEngine ? [10, 10] : [600];
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        const buffer = await this.enqueueEdgeCall(() =>
+          this.edgeEngine.synthesizeMp3(cleanText, options),
+        );
+        this.edgeConsecutiveFailures = 0;
+        this.edgeCooldownUntil = 0;
+        return {
+          buffer,
+          mimeType: 'audio/mpeg',
+          voice: preset.edgeVoice,
+          presetId: preset.id,
+          provider: 'edge',
+        };
+      } catch (err: unknown) {
+        lastError = err;
+        const delay = retryDelays[attempt];
+        if (delay !== undefined) {
+          await new Promise((r) => setTimeout(r, delay));
+        }
+      }
+    }
+
+    this.edgeConsecutiveFailures += 1;
+    if (!this.isCustomEdgeEngine && this.edgeConsecutiveFailures >= 2) {
+      this.edgeCooldownUntil = Date.now() + 60_000;
+    }
+
+    // Automatic free fallback to Google TTS if Microsoft Edge throttles this IP
+    if (params.allowFallback !== false) {
+      try {
+        const fallbackBuffer = await this.googleEngine.synthesizeMp3(cleanText);
+        return {
+          buffer: fallbackBuffer,
+          mimeType: 'audio/mpeg',
+          voice: preset.edgeVoice,
+          presetId: preset.id,
+          provider: 'google-fallback',
+        };
+      } catch {
+        // Surface original Edge-TTS error if fallback also fails
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Edge-TTS synthesis failed after retries.');
   }
 }

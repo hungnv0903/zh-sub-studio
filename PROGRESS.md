@@ -14,6 +14,7 @@
 | Giai đoạn 5 (Slice 5A–5D) | Fallback OpenRouter `:free`, hiệu ứng `Fade`/`Pop-in`/`Karaoke` + `*từ khóa*` + phím tắt, Hardsub OCR Vision, Docker production | 🟢 Hoàn thành | `2026-12-24` |
 | Giai đoạn 6 (Slice 6A–6D) | Fallback ASR `gemini-transcribe-1` (`v1beta`), AI Dubbing (`msedge-tts`), WebCodecs (`mp4-muxer`), Auth & Quota | 🟢 Hoàn thành | `2026-12-24` |
 | Đợt hoàn thiện **BuSub** | Đổi tên + logo **BuSub**, giao diện tối theo `design/`, bắt buộc Auth, NLE 1 màn hình, Hybrid GPU Export, Theater Preview & đồng bộ `studioConfig` | 🟢 Hoàn thành | `2026-12-25` |
+| Đợt hoàn thiện **Lồng tiếng AI & Xuất bản YouTube** | Lồng tiếng AI miễn phí (Edge-TTS + Chị Google + WSOLA giữ tông + Smart-Flow + Auto-Ducking 60fps), Timeline 2 tầng kiểu CapCut, Cache MP4 đã xuất & YouTube SEO Generator | 🟢 Hoàn thành | `2026-12-25` |
 
 ---
 
@@ -244,3 +245,62 @@
 #### Kết quả kiểm chứng
 - `apps/api`: `tsc --noEmit` & `nest build` **PASS** (API live trên `:4000`).
 - `apps/web`: `tsc --noEmit` & `eslint` trên các file cập nhật **PASS (0 lỗi, 0 cảnh báo)**; font `/fonts/BeVietnamPro-Bold.ttf` phục vụ `200 OK`.
+
+- [x] **Triển khai Lồng tiếng AI hoàn chỉnh (Slice D1 → D2 → D3 — Edge-TTS miễn phí):**
+  - **Slice D1 (Lõi Edge-TTS & Ghép track khớp mốc):**
+    - Backend (`apps/api/src/dubbing/`): nâng chất lượng lên `24kHz 96kbps`, thêm 4 preset giọng Creator (`Hoài My — Nữ tự nhiên`, `Hoài My — Nữ review nhanh`, `Nam Minh — Nam trầm ấm`, `Nam Minh — Nam kể chuyện`), hỗ trợ `pitchHz` (`-25..+25Hz`), lọc ký tự SSML/highlight và retry 3 lần (`dubbing.service.test.ts` — **4/4 PASS**).
+    - Frontend (`apps/web/src/lib/dubbing-engine.ts`, `local-media-store.ts`): tổng hợp theo batch concurrency=3 có hủy & cache theo hash từng câu (sửa 1 câu chỉ tạo lại đúng 1 câu), thuật toán **Auto-Fit ≤ 1.35×** chống chồng tiếng, ghép 1 **Master WAV Track** khớp từng ms bằng `OfflineAudioContext`, lưu cache cục bộ trong IndexedDB (`DB_VERSION = 2`, store `project-dubbing`).
+    - Đồng bộ cấu hình `dubbing` (`enabled`, `voiceId`, `ratePercent`, `pitchHz`, `dubVolume`, `originalVolume`, `autoFit`, `audioMode`) vào `StudioConfigSnapshot` & nút **`Lưu`** lên MongoDB.
+  - **Slice D2 (Tab Lồng tiếng, Phát đồng bộ & Track 2 Timeline):**
+    - Hoàn thiện tab **`Lồng tiếng`** trực tiếp ở cột phải Studio (chọn giọng, tốc độ, cao độ, bật/tắt Auto-Fit, chế độ trộn `Tự hạ gốc` / `Trộn nhẹ` / `Tắt gốc`, âm lượng giọng AI & tiếng gốc, tạo/cập nhật/xóa track, tải `.WAV` khớp mốc).
+    - Phát đồng bộ `<audio>` cùng `<video>` khi Play/Pause/Seek/Theater Mode kèm **live Auto-Ducking** xem trước; bổ sung nút tạo lại giọng AI riêng từng dòng sub; hiển thị **Track 2 (`Lồng tiếng AI`)** ngay trên `WaveformTimeline`.
+  - **Slice D3 (Trộn giọng AI khi Xuất Video MP4):**
+    - Nâng cấp `buildFfmpegAudioMuxArgs` & `buildFfmpegBurnInArgs` (`subtitle-style.ts`) + `video-burn-in-dialog.tsx`: hỗ trợ trộn giọng AI với 3 chế độ (`sidechaincompress` tự hạ tiếng gốc, `amix` trộn nhẹ, hoặc thay thế hoàn toàn) kèm fallback an toàn cho cả **`Hybrid (GPU + Audio)`**, **`ffmpeg.wasm`** và **`Xuất thử 10s`**.
+
+#### Kết quả kiểm chứng Lồng tiếng AI (D1–D3)
+- `npm --prefix apps/api test` → **PASS** (14/14 test files, **62/62 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run typecheck` & `eslint` (9 files) → **PASS** (0 lỗi, 0 cảnh báo)
+
+- [x] **Khắc phục triệt để lỗi Microsoft Edge-TTS rớt dòng hàng loạt (100% miễn phí · 0 token Gemini):**
+  - Chẩn đoán nguyên nhân: gửi `concurrency = 3` × 37 câu liên tiếp làm máy chủ `speech.platform.bing.com` tạm siết IP (`no turn.end received`), khiến chỉ tạo được ~16/37 câu.
+  - **Backend (`apps/api/src/dubbing/`, `main.ts`):**
+    - Tuần tự hóa hàng đợi gọi Edge-TTS (`enqueueEdgeCall`, giãn cách tối thiểu `280ms`, bitrate nhẹ `24kHz 48kbps`) kèm circuit-breaker 60 giây.
+    - Bổ sung preset miễn phí thứ 5 **`Chị Google — Nữ ổn định (Siêu nhanh)`** (`google_vi_female`, tự tách câu ≤180 ký tự và ghép MP3) + tự động fallback miễn phí sang Google TTS (`X-Dubbing-Provider: google-fallback`) khi Edge-TTS tạm giới hạn.
+    - Mở CORS `exposedHeaders` cho `X-Dubbing-Provider` và mở rộng `dubbing.service.test.ts` lên **6/6 PASS**.
+  - **Frontend (`apps/web`):**
+    - Đặt `concurrency = 1` mặc định cho Edge-TTS (tránh bùng nổ WebSocket) và `3` cho `Chị Google`; nâng `MAX_AUTO_FIT_SPEED` lên `1.45×`; hỗ trợ chỉnh **Tốc độ** trực tiếp cho `Chị Google` bằng Web Audio `playbackRate` không cần gọi lại mạng; hiển thị thông báo rõ số dòng fallback.
+
+#### Kết quả kiểm chứng bản vá ổn định Lồng tiếng AI
+- `npm --prefix apps/api test` → **PASS** (14/14 test files, **64/64 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- `npm --prefix apps/web run typecheck` & `eslint` (4 files cập nhật) → **PASS** (0 lỗi, 0 cảnh báo)
+- Smoke-test live (`http://127.0.0.1:4000`): `GET /dubbing/voices` (**5 giọng**), `POST /dubbing/synthesize` với `google_vi_female` (**201**, `X-Dubbing-Provider: google`, `23040 bytes`) và `hoaimy_natural` (**201**, `X-Dubbing-Provider: google-fallback`, `23040 bytes`).
+
+- [x] **Đồng nhất tông giọng & âm lượng toàn bộ track lồng tiếng AI:**
+  - Chẩn đoán 2 nguyên nhân gây giọng câu cao câu thấp: (1) `AudioBufferSourceNode.playbackRate` tăng tốc kiểu resample khiến các câu Auto-Fit `1.35–1.45×` bị nâng tông thêm +5–6 bán cung; (2) lẫn 2 nguồn giọng Edge-TTS + Google fallback trong cùng 1 video.
+  - Tạo `apps/web/src/lib/audio-time-stretch.ts`: cài đặt thuật toán **WSOLA** (`timeStretchPreservePitch`, cửa sổ Hann 30ms overlap 50% + tương quan chéo ±8ms) để tăng/giảm tốc độ mà **giữ nguyên 100% cao độ giọng**, kèm **cân bằng âm lượng RMS** (`normalizeSpeechLoudness`) giữa các câu.
+  - Cập nhật `local-media-store.ts`, `dubbing-engine.ts` và `studio-nle-workspace.tsx`: lưu `provider` trên từng clip cache (`v3|` hash), **tự động đồng bộ toàn bộ track về 1 giọng duy nhất** nếu Edge-TTS phải fallback giữa chừng (tuyệt đối không trộn lẫn 2 giọng trong cùng video).
+- [x] **Sửa triệt để lỗi cụt chữ cuối & thanh chỉnh tốc độ áp dụng tức thì cho mọi giọng:**
+  - Bổ sung `trimSpeechSilence` trong `apps/web/src/lib/audio-time-stretch.ts` để cắt gọn 200–350ms khoảng lặng thừa đầu/cuối mỗi clip TTS nhưng giữ nguyên phụ âm cuối & dấu thanh tiếng Việt.
+  - Chuyển lịch phát trong `apps/web/src/lib/dubbing-engine.ts` sang **Smart-Flow nối tiếp tự nhiên** (`actualStartMs = max(cue.startMs, prevEndMs + 45ms)`, bỏ hoàn toàn việc cắt cứng tại `nextItem.startMs`) → không còn bất kỳ câu nào bị cụt từ cuối hay nói đè.
+  - Áp dụng thanh **Tốc độ** (`-30%` → `+50%`) cho **tất cả 5 giọng** qua WSOLA phía trình duyệt (tự động recompose sau 220ms trong `useEffect`, đồng bộ tức thì vị trí đang phát trên `<audio onLoadedMetadata>`, không cần tải lại mạng).
+- [x] **Sửa lỗi tiếng gốc vọt to ở đầu câu khi bật Tự hạ gốc (Auto-Ducking):**
+  - Chuyển xem trước Auto-Ducking trong `apps/web/src/components/studio/studio-nle-workspace.tsx` sang vòng lặp `requestAnimationFrame` 60fps có **look-ahead `320ms` trước đầu câu + hold `700ms` sau cuối câu** và chuyển âm lượng mượt (`90ms` hạ / `400ms` nâng), loại bỏ hoàn toàn độ trễ ~250ms của sự kiện `timeupdate`.
+  - Đồng bộ thông số `sidechaincompress` khi xuất MP4 trong `apps/web/src/lib/subtitle-style.ts` (`threshold=0.012:attack=5:release=750:knee=4`) để bản xuất MP4 cũng hạ nền mượt, không bật to đầu câu.
+- [x] **Nâng cấp Timeline 2 tầng kiểu CapCut (Sub + Voice chung 1 trục thời gian & 1 thanh cuộn):**
+  - Thiết kế lại `apps/web/src/components/studio/waveform-timeline.tsx` & `apps/web/src/app/globals.css`: đặt track **Voice (Lồng tiếng AI)** ngay sát dưới track **Sub**, ẩn thanh cuộn giữa để dùng chung đúng **1 thanh cuộn ngang** ở đáy, đồng bộ 2 chiều `scrollLeft` + `zoom` (`ResizeObserver` theo `ws.getWrapper()`), căn thẳng hàng 1:1 từng đoạn `#1, #2...` với độ rộng bằng hệt đoạn Sub phía trên và kim playhead chạy xuyên suốt cả 2 tầng.
+- [x] **Sửa modal Xuất Video MP4 bị tràn & không cuộn được:**
+  - Khóa chiều cao `apps/web/src/components/studio/video-burn-in-dialog.tsx` trong `max-h-[90vh] flex flex-col overflow-hidden` với tiêu đề & cụm nút tải xuống (`Tải xuống`) ghim cố định trên/dưới, phần thân giữa cuộn dọc mượt (`overflow-y-auto timeline-scrollbar`).
+- [x] **Yêu cầu lưu trước khi xuất & giữ nguyên bản MP4 đã xuất khi mở lại modal:**
+  - Cập nhật `apps/web/src/components/studio/subtitle-studio.tsx`: khi bấm **Xuất** mà còn thay đổi chưa lưu (`dirtyCount > 0 || studioDirty`), hiện modal xác nhận **`Lưu thay đổi trước khi xuất?`** kèm nút 1 chạm **`Lưu & Tiếp tục xuất`**.
+  - Nâng cấp `apps/web/src/lib/local-media-store.ts` (`DB_VERSION = 3`, store `project-exports`, giới hạn LRU 3 bản xuất gần nhất) và `apps/web/src/components/studio/video-burn-in-dialog.tsx`: tạo dấu vân tay 64-bit (`currentProjectSignature`) cho toàn bộ phụ đề, style, che sub, cắt/tỷ lệ, logo và lồng tiếng AI; đóng/mở lại modal (hoặc F5) vẫn giữ nguyên bản MP4 đã xuất kèm nhãn **`Khớp bản lưu mới nhất`**, chỉ mở xuất mới khi dự án có chỉnh sửa mới hoặc người dùng chủ động đổi chế độ/chất lượng/bản thử 10s → toàn bộ.
+- [x] **Tạo sẵn Tiêu đề & Mô tả YouTube (2 tab ngay trong modal Xuất):**
+  - **Backend (`apps/api`):** Tạo `apps/api/src/subtitles/youtube-metadata.service.ts` (`@google/genai` `gemini-helium`, ép JSON Schema, tách hoàn toàn timestamp, hỗ trợ BYOK & lưu vào `Project.youtubeMetadata`), endpoint `POST /projects/:id/youtube-metadata` và unit test `apps/api/src/subtitles/youtube-metadata.service.test.ts` (**2/2 PASS**).
+  - **Frontend (`apps/web`):** Chia modal Xuất (`apps/web/src/components/studio/video-burn-in-dialog.tsx`) thành 2 tab **`Xuất MP4`** & **`Tiêu đề & Mô tả YouTube`** — tự nhận định dạng `YouTube Shorts` / `Video dài`, 4 phong cách viết, 4 gợi ý tiêu đề kèm bộ đếm ký tự, mô tả sửa tay & lưu lại lên server, hashtags, từ khóa tags, và nút copy 1 chạm từng mục hoặc **`Copy trọn bộ`**.
+
+#### Kết quả kiểm chứng cuối ngày (`2026-12-25`)
+- `npm --prefix apps/api test` → **PASS** (15/15 test files, **66/66 tests**)
+- `npm --prefix apps/api run typecheck` & `build` → **PASS** (0 lỗi)
+- `apps/web`: `tsc --noEmit` & `eslint` (toàn bộ các file cập nhật) → **PASS** (0 lỗi, 0 cảnh báo)
+- Smoke-test live: API `:4000` (`GET /health` `200`, `POST /projects/:id/youtube-metadata` đã nạp route, `/dubbing/voices` & `/dubbing/synthesize` `201`), Web `:3000` (`200 OK`).

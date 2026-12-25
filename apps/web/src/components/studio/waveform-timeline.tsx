@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Captions,
   Merge,
+  Mic,
   Plus,
   Scissors,
   Sparkles,
@@ -12,6 +14,7 @@ import {
 import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin, { type Region } from 'wavesurfer.js/dist/plugins/regions.esm.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js';
+import type { CueDubbingPlanItem } from '@/lib/dubbing-engine';
 import { msToSrtTime } from '@/lib/subtitle-time';
 import type { SubtitleCue } from '@/lib/types';
 
@@ -21,6 +24,9 @@ interface WaveformTimelineProps {
   cues: SubtitleCue[];
   activeCueId: number | null;
   currentTimeMs: number;
+  dubbingEnabled?: boolean;
+  dubbingPlan?: CueDubbingPlanItem[];
+  staleDubbingCueIds?: Set<number>;
   onSeekMs: (ms: number) => void;
   onSelectCue: (cueId: number) => void;
   onUpdateCueTiming: (cueId: number, startMs: number, endMs: number) => void;
@@ -32,6 +38,24 @@ interface WaveformTimelineProps {
 
 const REGION_DEFAULT_COLOR = 'rgba(51, 53, 57, 0.55)';
 const REGION_ACTIVE_COLOR = 'rgba(163, 230, 53, 0.34)';
+
+const SHADOW_BASE_CSS = `
+  .wrapper {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  [part~="region-content"] {
+    font-size: 10px !important;
+    line-height: 1.2 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    padding: 2px 4px !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    pointer-events: none;
+  }
+`;
 
 const SHADOW_SCROLLBAR_CSS = `
   .scroll {
@@ -51,21 +75,18 @@ const SHADOW_SCROLLBAR_CSS = `
   .scroll::-webkit-scrollbar-thumb:hover {
     background: #A3E635;
   }
-  .wrapper {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  ${SHADOW_BASE_CSS}
+`;
+
+const SHADOW_HIDDEN_SCROLLBAR_CSS = `
+  .scroll {
+    scrollbar-width: none;
   }
-  [part~="region-content"] {
-    font-size: 10px !important;
-    line-height: 1.2 !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-    padding: 2px 4px !important;
-    margin: 0 !important;
-    max-width: 100% !important;
-    box-sizing: border-box !important;
-    pointer-events: none;
+  .scroll::-webkit-scrollbar {
+    display: none;
+    height: 0;
   }
+  ${SHADOW_BASE_CSS}
 `;
 
 export function WaveformTimeline({
@@ -74,6 +95,9 @@ export function WaveformTimeline({
   cues,
   activeCueId,
   currentTimeMs,
+  dubbingEnabled,
+  dubbingPlan,
+  staleDubbingCueIds,
   onSeekMs,
   onSelectCue,
   onUpdateCueTiming,
@@ -83,10 +107,24 @@ export function WaveformTimeline({
   onFixOverlaps,
 }: WaveformTimelineProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dubScrollRef = useRef<HTMLDivElement | null>(null);
+  const shadowStyleRef = useRef<HTMLStyleElement | null>(null);
+  const syncingFromDubRef = useRef(false);
   const wsRef = useRef<WaveSurfer | null>(null);
   const regionsRef = useRef<ReturnType<typeof RegionsPlugin.create> | null>(null);
   const [zoom, setZoom] = useState(50);
   const [ready, setReady] = useState(false);
+  const [trackWidthPx, setTrackWidthPx] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
+
+  const hasDubbingTrack = Boolean(dubbingPlan && dubbingPlan.length > 0);
+  const dubByCueId = useMemo(() => {
+    const map = new Map<number, CueDubbingPlanItem>();
+    for (const item of dubbingPlan ?? []) {
+      map.set(item.cueId, item);
+    }
+    return map;
+  }, [dubbingPlan]);
 
   const callbacksRef = useRef({
     onSeekMs,
@@ -123,19 +161,60 @@ export function WaveformTimeline({
       plugins: [regions, timeline],
     });
 
-    // Style the internal Shadow DOM horizontal scrollbar so it matches the dark theme
-    const shadowRoot = ws.getWrapper()?.getRootNode();
+    // Style the internal Shadow DOM horizontal scrollbar (hidden when Track 2 provides the shared bottom bar)
+    const wrapper = ws.getWrapper();
+    const shadowRoot = wrapper?.getRootNode();
     if (shadowRoot instanceof ShadowRoot) {
       const styleEl = document.createElement('style');
-      styleEl.textContent = SHADOW_SCROLLBAR_CSS;
+      styleEl.textContent = hasDubbingTrack
+        ? SHADOW_HIDDEN_SCROLLBAR_CSS
+        : SHADOW_SCROLLBAR_CSS;
       shadowRoot.appendChild(styleEl);
+      shadowStyleRef.current = styleEl;
     }
 
     wsRef.current = ws;
     regionsRef.current = regions;
 
+    const syncMetrics = () => {
+      const w = ws.getWrapper();
+      if (w) {
+        setTrackWidthPx(w.scrollWidth);
+      }
+      const dur = ws.getDuration();
+      if (Number.isFinite(dur) && dur > 0) {
+        setDurationMs(Math.round(dur * 1000));
+      }
+      if (dubScrollRef.current && !syncingFromDubRef.current) {
+        dubScrollRef.current.scrollLeft = ws.getScroll();
+      }
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && wrapper
+        ? new ResizeObserver(() => syncMetrics())
+        : null;
+    if (resizeObserver && wrapper) {
+      resizeObserver.observe(wrapper);
+    }
+
     ws.on('ready', () => {
       setReady(true);
+      syncMetrics();
+    });
+
+    ws.on('zoom', () => {
+      window.requestAnimationFrame(syncMetrics);
+    });
+
+    ws.on('redrawcomplete', () => {
+      syncMetrics();
+    });
+
+    ws.on('scroll', (_start, _end, scrollLeft) => {
+      if (!syncingFromDubRef.current && dubScrollRef.current) {
+        dubScrollRef.current.scrollLeft = scrollLeft;
+      }
     });
 
     ws.on('interaction', (newTimeSec) => {
@@ -163,14 +242,30 @@ export function WaveformTimeline({
     });
 
     return () => {
+      resizeObserver?.disconnect();
+      shadowStyleRef.current = null;
       ws.destroy();
       wsRef.current = null;
       regionsRef.current = null;
       setReady(false);
     };
-    // Intentionally exclude `zoom` so dragging the slider updates zoom without recreating WaveSurfer
+    // Intentionally exclude `zoom` and `hasDubbingTrack` so changes don't recreate WaveSurfer
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoElement, videoUrl]);
+
+  // Toggle WaveSurfer's internal scrollbar so only 1 shared bottom scrollbar is ever shown
+  useEffect(() => {
+    if (shadowStyleRef.current) {
+      shadowStyleRef.current.textContent = hasDubbingTrack
+        ? SHADOW_HIDDEN_SCROLLBAR_CSS
+        : SHADOW_SCROLLBAR_CSS;
+    }
+    if (hasDubbingTrack && wsRef.current && dubScrollRef.current) {
+      const w = wsRef.current.getWrapper();
+      if (w) setTrackWidthPx(w.scrollWidth);
+      dubScrollRef.current.scrollLeft = wsRef.current.getScroll();
+    }
+  }, [hasDubbingTrack]);
 
   useEffect(() => {
     if (ready && wsRef.current) {
@@ -305,12 +400,13 @@ export function WaveformTimeline({
         </div>
       </div>
 
-      {/* Slim Track Container (no duplicate outer horizontal scrollbar) */}
+      {/* Unified CapCut-style Multi-Track Container (1 shared time axis & 1 horizontal scrollbar) */}
       <div className="rounded-lg bg-surface-lowest border border-outline-variant/60 px-1.5 py-1">
         {!videoUrl ? (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {cues.slice(0, 12).map((cue) => {
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 timeline-scrollbar">
+            {cues.slice(0, 16).map((cue) => {
               const isActive = cue.id === activeCueId;
+              const dubItem = dubByCueId.get(cue.id);
               return (
                 <button
                   key={cue.id}
@@ -319,13 +415,18 @@ export function WaveformTimeline({
                     onSelectCue(cue.id);
                     onSeekMs(cue.startMs);
                   }}
-                  className={`shrink-0 max-w-[160px] rounded px-2 py-1 font-mono text-[10px] truncate transition-colors cursor-pointer ${
+                  className={`shrink-0 max-w-[160px] rounded px-2 py-1 font-mono text-[10px] text-left transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-primary-container text-on-primary-container border border-primary/50'
                       : 'bg-surface-high text-on-surface hover:bg-surface-highest'
                   }`}
                 >
-                  #{cue.id} {cue.vi?.trim() || cue.zh.trim() || '(trống)'}
+                  <div className="truncate">
+                    #{cue.id} {cue.vi?.trim() || cue.zh.trim() || '(trống)'}
+                  </div>
+                  {dubItem ? (
+                    <div className="mt-0.5 h-1 rounded-full bg-coral/80" />
+                  ) : null}
                 </button>
               );
             })}
@@ -336,7 +437,137 @@ export function WaveformTimeline({
             ) : null}
           </div>
         ) : (
-          <div ref={containerRef} className="w-full rounded bg-surface-lowest" />
+          <div className="flex items-stretch">
+            {/* Compact left track labels when AI Dubbing track is active */}
+            {hasDubbingTrack ? (
+              <div className="w-[62px] shrink-0 mr-1.5 pr-1.5 border-r border-outline-variant/50 flex flex-col justify-between select-none">
+                <div className="h-[50px] flex items-end pb-2">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-on-surface-variant">
+                    <Captions className="h-3 w-3 text-primary shrink-0" />
+                    Sub
+                  </span>
+                </div>
+                <div className="h-[27px] flex items-center pb-1">
+                  <span
+                    className={`inline-flex items-center gap-1 text-[10px] font-semibold ${
+                      dubbingEnabled ? 'text-coral' : 'text-on-surface-variant/70'
+                    }`}
+                    title={
+                      dubbingEnabled
+                        ? 'Track Lồng tiếng AI đang bật'
+                        : 'Track Lồng tiếng AI đang tạm tắt'
+                    }
+                  >
+                    <Mic className="h-3 w-3 shrink-0" />
+                    Voice
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Right shared-axis tracks column */}
+            <div className="flex-1 min-w-0">
+              {/* Track 1: Waveform + Subtitle Regions */}
+              <div ref={containerRef} className="w-full rounded bg-surface-lowest" />
+
+              {/* Track 2: AI Voiceover — pixel-aligned 1:1 with Track 1 & shared bottom scrollbar */}
+              {hasDubbingTrack ? (
+                <div
+                  ref={dubScrollRef}
+                  onScroll={(e) => {
+                    const ws = wsRef.current;
+                    if (!ws) return;
+                    syncingFromDubRef.current = true;
+                    ws.setScroll(e.currentTarget.scrollLeft);
+                    window.requestAnimationFrame(() => {
+                      syncingFromDubRef.current = false;
+                    });
+                  }}
+                  className="w-full overflow-x-auto timeline-scrollbar border-t border-outline-variant/40 pt-0.5"
+                >
+                  <div
+                    style={{
+                      width: trackWidthPx > 0 ? `${trackWidthPx}px` : '100%',
+                    }}
+                    onClick={(e) => {
+                      if (durationMs <= 0) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (rect.width <= 0) return;
+                      const ratio = Math.min(
+                        1,
+                        Math.max(0, (e.clientX - rect.left) / rect.width),
+                      );
+                      onSeekMs(Math.round(ratio * durationMs));
+                    }}
+                    className="relative h-[22px] bg-surface-lowest cursor-pointer"
+                  >
+                    {/* Synced vertical playhead running straight down from Track 1 */}
+                    {durationMs > 0 ? (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          left: `${Math.min(100, Math.max(0, (currentTimeMs / durationMs) * 100))}%`,
+                        }}
+                        className="pointer-events-none absolute top-0 bottom-0 z-20 w-[1.5px] bg-primary"
+                      />
+                    ) : null}
+
+                    {/* Segment blocks aligned 1:1 to each cue's startMs..endMs above */}
+                    {durationMs > 0
+                      ? cues.map((cue) => {
+                          const item = dubByCueId.get(cue.id);
+                          if (!item) return null;
+
+                          const startMs = cue.startMs;
+                          const endMs = Math.max(cue.startMs + 100, cue.endMs);
+                          const leftPct = (startMs / durationMs) * 100;
+                          const widthPct = ((endMs - startMs) / durationMs) * 100;
+                          const isActive = cue.id === activeCueId;
+                          const isStale = staleDubbingCueIds?.has(cue.id) ?? false;
+
+                          return (
+                            <button
+                              key={cue.id}
+                              type="button"
+                              style={{
+                                left: `${leftPct}%`,
+                                width: `${widthPct}%`,
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectCue(cue.id);
+                                onSeekMs(cue.startMs);
+                              }}
+                              title={
+                                isStale
+                                  ? `Lồng tiếng #${cue.id} — Nội dung vừa sửa, cần tạo lại`
+                                  : `Lồng tiếng #${cue.id} (${(item.effectiveDurationMs / 1000).toFixed(1)}s · ${item.playbackRate.toFixed(2)}×)`
+                              }
+                              className={`absolute top-[2px] bottom-[2px] rounded-[4px] px-1 font-mono text-[9px] leading-none flex items-center overflow-hidden whitespace-nowrap border transition-colors cursor-pointer ${
+                                !dubbingEnabled
+                                  ? 'bg-surface-container/60 text-on-surface-variant/60 border-outline-variant/40'
+                                  : isActive
+                                    ? 'bg-coral-container text-on-coral-container border-coral z-10'
+                                    : isStale
+                                      ? 'bg-sky-accent/20 text-sky-accent border-sky-accent/60 hover:bg-sky-accent/30'
+                                      : 'bg-coral/22 text-on-coral-container/90 border-coral/40 hover:bg-coral/35'
+                              }`}
+                            >
+                              <span className="truncate">
+                                #{cue.id}
+                                {item.playbackRate > 1.04
+                                  ? ` · ${item.playbackRate.toFixed(1)}×`
+                                  : ''}
+                              </span>
+                            </button>
+                          );
+                        })
+                      : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
         )}
       </div>
     </section>

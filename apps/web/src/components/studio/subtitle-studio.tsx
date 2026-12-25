@@ -25,6 +25,15 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Progress } from '@/components/ui/progress';
 import {
   apiClient,
@@ -181,6 +190,7 @@ export function SubtitleStudio() {
     Record<string, File>
   >({});
   const [burnTriggerSeq, setBurnTriggerSeq] = useState(0);
+  const [saveBeforeExportOpen, setSaveBeforeExportOpen] = useState(false);
 
   // Video-first ASR pipeline states
   const [asrProcessing, setAsrProcessing] = useState(false);
@@ -671,15 +681,15 @@ export function SubtitleStudio() {
     }
   };
 
-  const handleSaveCues = async () => {
-    if (!activeProject) return;
+  const handleSaveCues = async (): Promise<boolean> => {
+    if (!activeProject) return false;
     const hasCueChanges = dirtyCueIdsRef.current.size > 0;
     const hasStyleChanges = useEditorStyleStore.getState().dirty;
 
     if (!hasCueChanges && !hasStyleChanges) {
       setHasSavedCurrent(true);
       setNotice('Không có thay đổi mới — tất cả đã được lưu.');
-      return;
+      return true;
     }
 
     setSavingCues(true);
@@ -733,10 +743,28 @@ export function SubtitleStudio() {
       } else {
         setNotice(`Đã lưu ${savedCueCount} dòng chỉnh sửa.`);
       }
+      return true;
     } catch (err: unknown) {
       setApiError(err instanceof Error ? err.message : 'Lưu thay đổi thất bại.');
+      return false;
     } finally {
       setSavingCues(false);
+    }
+  };
+
+  const handleRequestExport = () => {
+    if (dirtyCount > 0 || studioDirty) {
+      setSaveBeforeExportOpen(true);
+      return;
+    }
+    setBurnTriggerSeq((s) => s + 1);
+  };
+
+  const handleConfirmSaveAndExport = async () => {
+    const saved = await handleSaveCues();
+    if (saved) {
+      setSaveBeforeExportOpen(false);
+      setBurnTriggerSeq((s) => s + 1);
     }
   };
 
@@ -1018,7 +1046,7 @@ export function SubtitleStudio() {
 
               <button
                 type="button"
-                onClick={() => setBurnTriggerSeq((s) => s + 1)}
+                onClick={handleRequestExport}
                 className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer"
               >
                 <Film className="h-3.5 w-3.5" />
@@ -1247,6 +1275,11 @@ export function SubtitleStudio() {
           onRequestRewrite={(cue) => void handleRequestRewrite(cue)}
           onExtractGlossary={handleExtractGlossary}
           onSaveGlossary={handleSaveGlossary}
+          onYoutubeMetadataChange={(meta) => {
+            setActiveProject((prev) =>
+              prev ? { ...prev, youtubeMetadata: meta } : prev,
+            );
+          }}
           onNotify={(msg) => setNotice(msg)}
         />
       )}
@@ -1290,6 +1323,59 @@ export function SubtitleStudio() {
           }
         }}
       />
+
+      {/* Require Save Before Export Dialog */}
+      <Dialog
+        open={saveBeforeExportOpen}
+        onOpenChange={(next) => {
+          if (!savingCues) setSaveBeforeExportOpen(next);
+        }}
+      >
+        <DialogContent className="sm:max-w-md p-5 gap-4">
+          <DialogHeader className="pr-6">
+            <DialogTitle className="flex items-center gap-2 text-base font-heading">
+              <Save className="size-4.5 text-primary shrink-0" />
+              Lưu thay đổi trước khi xuất?
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed">
+              Bạn đang có{' '}
+              {dirtyCount > 0 && studioDirty
+                ? `${dirtyCount} dòng phụ đề và cấu hình giao diện / lồng tiếng chưa lưu`
+                : dirtyCount > 0
+                  ? `${dirtyCount} dòng phụ đề chưa lưu`
+                  : 'thay đổi cấu hình giao diện / lồng tiếng chưa lưu'}
+              . Hãy lưu dự án trước để bản xuất MP4 luôn khớp chính xác với dữ liệu mới nhất.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={savingCues}
+              onClick={() => setSaveBeforeExportOpen(false)}
+            >
+              Hủy
+            </Button>
+            <Button
+              type="button"
+              disabled={savingCues}
+              onClick={() => void handleConfirmSaveAndExport()}
+            >
+              {savingCues ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  Đang lưu...
+                </>
+              ) : (
+                <>
+                  <Save className="size-3.5" />
+                  Lưu &amp; Tiếp tục xuất
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
