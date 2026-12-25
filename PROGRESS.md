@@ -328,6 +328,10 @@
 - [x] **Chuẩn bị hạ tầng Production cho Vercel + Render + MongoDB Atlas + Upstash Redis:**
   - Nâng cấp `apps/api/src/main.ts` (CORS hỗ trợ danh sách nhiều domain / wildcard `*.vercel.app`, giới hạn body `10mb` cho OCR frames, lắng nghe `0.0.0.0` cho Render health check) và `apps/api/src/app.module.ts` (`maxRetriesPerRequest: null`, `enableReadyCheck: false` tương thích Upstash `rediss://`).
   - Tạo Blueprint `render.yaml` triển khai 2 chạm cho `apps/api`, bổ sung `AUTH_SECRET` / `DAILY_LINE_LIMIT` vào `docker-compose.prod.yml` và viết tài liệu triển khai `docs/deploy_vercel_render.md`.
+- [x] **Deploy Production thành công & nâng cấp thanh tiến trình dịch AI:**
+  - Deploy Backend live trên Render (`https://busub.onrender.com`, `GET /health` `200 OK`) và Frontend live trên Vercel (`https://busub.vercel.app`, `200 OK`).
+  - Nâng cấp thanh **`Đang dịch AI`** trong `apps/web/src/components/studio/subtitle-studio.tsx` & `apps/web/src/app/globals.css` thành thanh progress tương phản cao (`h-2.5` nền tối có viền, thanh chạy gradient xanh lá, hiệu ứng trượt mượt khi đang xử lý cụm đầu `0%` và hiện ngay khi bấm `Dịch AI`).
+  - Thu gọn toàn bộ thanh trượt (`input[type="range"]`) trong `apps/web/src/app/globals.css` (rãnh `4px`, nút kéo `12px × 12px` đồng bộ toàn Studio).
 
 #### Kết quả kiểm chứng
 - `apps/web`: `eslint` (9 files cập nhật), `tsc --noEmit`, và **`next build` production** → **PASS (0 lỗi, 0 cảnh báo)**.

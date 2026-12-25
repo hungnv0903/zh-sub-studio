@@ -30,7 +30,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Progress } from '@/components/ui/progress';
 import {
   apiClient,
   setUnauthorizedHandler,
@@ -1095,17 +1094,37 @@ export function SubtitleStudio() {
         </nav>
       </header>
 
-      {/* Slim inline progress strip only while translating */}
-      {liveProgress && !isHomeView && isTranslating ? (
+      {/* High-contrast live translation progress bar (visible immediately when translating) */}
+      {!isHomeView && (isTranslating || startingTranslation) ? (
         <div className="shrink-0 max-w-[1680px] w-full mx-auto px-2.5 pt-1.5">
-          <div className="flex items-center gap-3 rounded-lg bg-surface-container border border-primary/30 px-3 py-1">
-            <span className="text-[11px] font-semibold text-primary shrink-0">
-              Đang dịch nền...
+          <div className="flex items-center gap-3 rounded-xl bg-surface-low border border-primary/35 px-3 py-1.5 shadow-[0_4px_18px_rgba(163,230,53,0.08)]">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary shrink-0">
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              Đang dịch AI
             </span>
-            <Progress value={liveProgress.percent} className="flex-1 max-w-md" />
+
+            <div
+              role="progressbar"
+              aria-label="Tiến độ dịch phụ đề"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={liveProgress?.percent ?? 0}
+              className="relative flex-1 h-2.5 overflow-hidden rounded-full bg-surface-lowest border border-outline-variant/70"
+            >
+              {liveProgress && liveProgress.percent > 0 ? (
+                <div
+                  style={{ width: `${Math.min(100, Math.max(6, liveProgress.percent))}%` }}
+                  className="h-full rounded-full bg-gradient-to-r from-primary/85 via-primary to-[#D4FF93] transition-[width] duration-300 ease-out"
+                />
+              ) : (
+                <div className="h-full w-[32%] rounded-full bg-gradient-to-r from-primary/60 via-primary to-[#D4FF93] animate-progress-slide" />
+              )}
+            </div>
+
             <span className="font-mono text-[11px] text-on-surface tabular-nums shrink-0">
-              {liveProgress.completedChunks}/{liveProgress.totalChunks} cụm ·{' '}
-              {liveProgress.percent}%
+              {liveProgress && liveProgress.totalChunks > 0
+                ? `${liveProgress.completedChunks}/${liveProgress.totalChunks} cụm · ${liveProgress.percent}%`
+                : 'Đang khởi tạo...'}
             </span>
           </div>
         </div>

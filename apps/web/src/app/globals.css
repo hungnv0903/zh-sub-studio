@@ -117,6 +117,65 @@
   h1, h2, h3 {
     font-family: var(--font-heading);
   }
+
+  /* Compact CapCut-style range sliders across the Studio */
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 16px;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type="range"]:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 9999px;
+    background: #333539;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -4px;
+    border-radius: 9999px;
+    background: #A3E635;
+    border: 2px solid #1A1C20;
+    box-shadow: 0 0 0 1px rgba(163, 230, 53, 0.35);
+    transition: transform 120ms ease, box-shadow 120ms ease;
+  }
+
+  input[type="range"]:not(:disabled):hover::-webkit-slider-thumb {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 3px rgba(163, 230, 53, 0.25);
+  }
+
+  input[type="range"]::-moz-range-track {
+    height: 4px;
+    border-radius: 9999px;
+    background: #333539;
+  }
+
+  input[type="range"]::-moz-range-progress {
+    height: 4px;
+    border-radius: 9999px;
+    background: #A3E635;
+  }
+
+  input[type="range"]::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    background: #A3E635;
+    border: 2px solid #1A1C20;
+    box-shadow: 0 0 0 1px rgba(163, 230, 53, 0.35);
+  }
 }
 
 .timeline-scrollbar {
@@ -136,6 +195,19 @@
 }
 .timeline-scrollbar::-webkit-scrollbar-thumb:hover {
   background: #A3E635;
+}
+
+@keyframes busub-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.animate-progress-slide {
+  animation: busub-progress-slide 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Custom sleek dark scrollbar for NLE studio panels */
