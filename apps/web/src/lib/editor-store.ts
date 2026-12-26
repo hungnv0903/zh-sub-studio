@@ -1,5 +1,6 @@
 import { temporal } from 'zundo';
 import { create } from 'zustand';
+import { useStudioHistoryStore } from './studio-history';
 import {
   DEFAULT_BLUR_BOX,
   DEFAULT_DUBBING_CONFIG,
@@ -92,6 +93,7 @@ interface StudioStyleState extends Required<StudioConfigSnapshot> {
     serverConfig?: StudioConfigSnapshot | null,
   ) => void;
   getSnapshot: () => Required<StudioConfigSnapshot>;
+  restoreSnapshot: (snapshot: Required<StudioConfigSnapshot>) => void;
   markDirty: () => void;
   markSaved: () => void;
   clearProjectDraft: (projectId: string) => void;
@@ -121,6 +123,7 @@ export const useEditorStyleStore = create<StudioStyleState>()(
         // Prefer unsaved local draft if user reloaded before clicking Save
         const source = draft?.dirty ? draft.snapshot : serverConfig;
         const merged = mergeSnapshot(source);
+        useStudioHistoryStore.getState().resetForProject(projectId);
         set({
           projectId,
           dirty: Boolean(draft?.dirty),
@@ -137,6 +140,13 @@ export const useEditorStyleStore = create<StudioStyleState>()(
           overlay: s.overlay,
           dubbing: s.dubbing,
         };
+      },
+      restoreSnapshot: (snapshot) => {
+        const merged = mergeSnapshot(snapshot);
+        set((state) => {
+          writeDraft(state.projectId, merged);
+          return { ...merged, dirty: true };
+        });
       },
       markDirty: () => {
         const s = get();
@@ -160,6 +170,8 @@ export const useEditorStyleStore = create<StudioStyleState>()(
         clearDraft(projectId);
       },
       applyTemplateSnapshot: (snapshot) => {
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const merged = mergeSnapshot(snapshot);
           // Preserve current video's trim range so applying a channel template never clips a new video
@@ -171,13 +183,23 @@ export const useEditorStyleStore = create<StudioStyleState>()(
               trimEndMs: state.videoEdit.trimEndMs,
             },
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
         });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: 'Áp dụng mẫu kênh',
+          });
+        }
       },
       setPreset: (presetId) => {
         const preset = STYLE_PRESETS.find((p) => p.id === presetId);
         if (!preset) return;
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const next: Required<StudioConfigSnapshot> = {
             activePresetId: preset.id,
@@ -190,11 +212,21 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             overlay: state.overlay,
             dubbing: state.dubbing,
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
         });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: `Preset: ${preset.label}`,
+          });
+        }
       },
-      updateStyle: (patch) =>
+      updateStyle: (patch) => {
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const next: Required<StudioConfigSnapshot> = {
             activePresetId: 'custom',
@@ -204,10 +236,22 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             overlay: state.overlay,
             dubbing: state.dubbing,
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
-        }),
-      updateBlurBox: (patch) =>
+        });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: 'Chỉnh kiểu chữ',
+            mergeKey: 'style',
+          });
+        }
+      },
+      updateBlurBox: (patch) => {
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const next: Required<StudioConfigSnapshot> = {
             activePresetId: state.activePresetId,
@@ -217,10 +261,22 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             overlay: state.overlay,
             dubbing: state.dubbing,
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
-        }),
-      updateVideoEdit: (patch) =>
+        });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: 'Chỉnh khung che sub',
+            mergeKey: 'blurBox',
+          });
+        }
+      },
+      updateVideoEdit: (patch) => {
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const next: Required<StudioConfigSnapshot> = {
             activePresetId: state.activePresetId,
@@ -230,10 +286,22 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             overlay: state.overlay,
             dubbing: state.dubbing,
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
-        }),
-      updateOverlay: (patch) =>
+        });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: 'Chỉnh cắt / tỷ lệ / âm lượng',
+            mergeKey: 'videoEdit',
+          });
+        }
+      },
+      updateOverlay: (patch) => {
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const next: Required<StudioConfigSnapshot> = {
             activePresetId: state.activePresetId,
@@ -243,10 +311,22 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             overlay: { ...state.overlay, ...patch },
             dubbing: state.dubbing,
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
-        }),
-      updateDubbing: (patch) =>
+        });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: 'Chỉnh tiêu đề / Logo',
+            mergeKey: 'overlay',
+          });
+        }
+      },
+      updateDubbing: (patch) => {
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const next: Required<StudioConfigSnapshot> = {
             activePresetId: state.activePresetId,
@@ -256,10 +336,22 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             overlay: state.overlay,
             dubbing: { ...state.dubbing, ...patch },
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
-        }),
-      resetStyle: () =>
+        });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: 'Chỉnh cấu hình lồng tiếng',
+            mergeKey: 'dubbing',
+          });
+        }
+      },
+      resetStyle: () => {
+        const before = get().getSnapshot();
+        let afterSnapshot: Required<StudioConfigSnapshot> | null = null;
         set((state) => {
           const next: Required<StudioConfigSnapshot> = {
             activePresetId: STYLE_PRESETS[0]!.id,
@@ -269,9 +361,18 @@ export const useEditorStyleStore = create<StudioStyleState>()(
             overlay: { ...DEFAULT_OVERLAY_CONFIG },
             dubbing: { ...DEFAULT_DUBBING_CONFIG },
           };
+          afterSnapshot = next;
           writeDraft(state.projectId, next);
           return { ...next, dirty: true };
-        }),
+        });
+        if (afterSnapshot) {
+          useStudioHistoryStore.getState().recordStyleChange({
+            before,
+            after: afterSnapshot,
+            label: 'Đặt lại style mặc định',
+          });
+        }
+      },
     }),
     {
       limit: 50,

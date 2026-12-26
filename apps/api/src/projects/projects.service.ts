@@ -268,6 +268,7 @@ export class ProjectsService {
         endMs: patch.endMs ?? cue.endMs,
         zh: cue.zh,
         vi: patch.vi,
+        disabled: patch.disabled !== undefined ? patch.disabled : Boolean(cue.disabled),
       };
     });
 
@@ -535,17 +536,20 @@ export class ProjectsService {
   ): Promise<{ filename: string; content: string }> {
     const project = await this.findById(id, userId);
     const safeBaseName = project.title.replace(/[^\w\-. ]+/g, '_').trim() || 'subtitle';
+    const activeCues = project.cues
+      .filter((c) => !c.disabled)
+      .map((c, idx) => ({ ...c, id: idx + 1 }));
 
     if (format === 'ass') {
       return {
         filename: `${safeBaseName}.ass`,
-        content: buildAss(project.cues, { title: project.title }),
+        content: buildAss(activeCues, { title: project.title }),
       };
     }
 
     return {
       filename: `${safeBaseName}.srt`,
-      content: buildSrt(project.cues),
+      content: buildSrt(activeCues),
     };
   }
 }

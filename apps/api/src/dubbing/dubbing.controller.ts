@@ -8,6 +8,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiProduces,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
   IsBoolean,
   IsInt,
   IsNotEmpty,
@@ -21,42 +29,61 @@ import { AuthGuard } from '../auth/auth.guard';
 import { DubbingService } from './dubbing.service';
 
 class SynthesizeDto {
+  @ApiProperty({ example: 'Xin chào các bạn đến với BuSub' })
   @IsString()
   @IsNotEmpty()
   text!: string;
 
+  @ApiPropertyOptional({
+    example: 'google_vi_female',
+    description:
+      'Preset giọng đọc: google_vi_female, hoaimy_natural, hoaimy_review, namminh_warm, namminh_drama',
+  })
   @IsOptional()
   @IsString()
   voice?: string;
 
+  @ApiPropertyOptional({ example: 0, minimum: -50, maximum: 50 })
   @IsOptional()
   @IsInt()
   @Min(-50)
   @Max(50)
   ratePercent?: number;
 
+  @ApiPropertyOptional({ example: 0, minimum: -25, maximum: 25 })
   @IsOptional()
   @IsInt()
   @Min(-25)
   @Max(25)
   pitchHz?: number;
 
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Tự động dự phòng sang Google TTS miễn phí khi Edge-TTS tạm giới hạn',
+  })
   @IsOptional()
   @IsBoolean()
   allowFallback?: boolean;
 }
 
+@ApiTags('Dubbing (AI TTS)')
+@ApiBearerAuth('bearer')
 @Controller('dubbing')
 @UseGuards(AuthGuard)
 export class DubbingController {
   constructor(private readonly dubbingService: DubbingService) {}
 
   @Get('voices')
+  @ApiOperation({ summary: 'Lấy danh sách 5 giọng lồng tiếng AI tiếng Việt miễn phí' })
   listVoices() {
     return this.dubbingService.listVoices();
   }
 
   @Post('synthesize')
+  @ApiOperation({
+    summary: 'Tổng hợp 1 câu tiếng Việt thành file MP3 (trả về binary audio/mpeg)',
+  })
+  @ApiProduces('audio/mpeg')
   async synthesize(@Body() dto: SynthesizeDto, @Res() res: Response) {
     try {
       const result = await this.dubbingService.synthesizeText({

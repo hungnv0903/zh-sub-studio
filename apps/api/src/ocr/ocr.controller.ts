@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, Headers, Post, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '../auth/auth.guard';
 import { Type } from 'class-transformer';
 import {
@@ -46,12 +47,22 @@ class ExtractOcrDto {
   model?: string;
 }
 
+@ApiTags('OCR (Hardsub Vision)')
+@ApiBearerAuth('bearer')
 @Controller('ocr')
 @UseGuards(AuthGuard)
 export class OcrController {
   constructor(private readonly ocrService: HardsubOcrService) {}
 
   @Post('extract-frames')
+  @ApiOperation({
+    summary: 'Trích xuất phụ đề cứng (hardsub) tiếng Trung từ chuỗi ảnh crop bằng Gemini Vision',
+  })
+  @ApiHeader({
+    name: 'x-gemini-api-key',
+    required: false,
+    description: 'BYOK Gemini API key (tùy chọn, mặc định dùng key server)',
+  })
   async extractFrames(
     @Body() dto: ExtractOcrDto,
     @Headers('x-gemini-api-key') geminiApiKey?: string,

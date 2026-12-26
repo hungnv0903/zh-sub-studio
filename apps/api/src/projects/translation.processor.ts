@@ -114,10 +114,12 @@ export class TranslationProcessor extends WorkerHost {
       percent: 0,
     });
 
+    const activeCuesToTranslate = project.cues.filter((c) => !c.disabled);
+
     try {
       let result;
       try {
-        result = await this.translator.translateSubtitles(project.cues, {
+        result = await this.translator.translateSubtitles(activeCuesToTranslate, {
           preset: effectivePreset,
           glossary,
           pronounRules,
@@ -153,7 +155,7 @@ export class TranslationProcessor extends WorkerHost {
           `Gemini failed for project ${projectId} (${reason}); falling back to OpenRouter.`,
         );
         result = await this.fallbackTranslator.translateWithOpenRouter(
-          project.cues,
+          activeCuesToTranslate,
           {
             preset: effectivePreset,
             glossary,
@@ -173,13 +175,19 @@ export class TranslationProcessor extends WorkerHost {
         );
       }
 
-      const lintIssues = lintSubtitles(result.cues);
+      const translatedById = new Map(result.cues.map((c) => [c.id, c]));
+      const mergedCues = project.cues.map((cue) => {
+        if (cue.disabled) return cue;
+        const translated = translatedById.get(cue.id);
+        return translated ? { ...cue, vi: translated.vi } : cue;
+      });
+      const lintIssues = lintSubtitles(mergedCues);
 
       await this.projectModel
         .findByIdAndUpdate(projectId, {
           $set: {
             status: 'completed',
-            cues: result.cues,
+            cues: mergedCues,
             lintIssues,
             missingIds: result.missingIds,
             completedChunks: result.chunkCount,

@@ -12,6 +12,7 @@ export interface SubtitleCue {
   endMs: number;
   zh: string;
   vi?: string;
+  disabled?: boolean;
 }
 
 export interface DecodedSubtitleBuffer {

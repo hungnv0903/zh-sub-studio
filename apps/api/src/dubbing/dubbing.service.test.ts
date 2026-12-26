@@ -101,18 +101,59 @@ describe('DubbingService', () => {
     expect(sanitizeTtsText('  *Xin* & chào  ')).toBe('Xin chào');
   });
 
-  it('retries transient Edge-TTS errors up to 3 attempts before succeeding', async () => {
+  it('retries transient Edge-TTS errors up to 5 attempts before succeeding with exact voice', async () => {
     const synthMock = vi
       .fn()
+      .mockRejectedValueOnce(new Error('no turn.end received'))
+      .mockRejectedValueOnce(new Error('no turn.end received'))
       .mockRejectedValueOnce(new Error('socket reset'))
-      .mockResolvedValueOnce(Buffer.from('recovered-mp3'));
+      .mockResolvedValueOnce(Buffer.from('recovered-namminh-mp3'));
 
-    const service = new DubbingService({ synthesizeMp3: synthMock }, mockGoogle);
-    const res = await service.synthesizeText({ text: 'Thử lại thành công' });
+    const googleSpy: GoogleTtsEngine = {
+      synthesizeMp3: vi.fn(async () => Buffer.from('should-not-use-google')),
+    };
 
-    expect(synthMock).toHaveBeenCalledTimes(2);
+    const service = new DubbingService({ synthesizeMp3: synthMock }, googleSpy);
+    const res = await service.synthesizeText({
+      text: 'Thử lại thành công giữ đúng giọng Nam Minh',
+      voice: 'namminh_warm',
+      allowFallback: false,
+    });
+
+    expect(synthMock).toHaveBeenCalledTimes(4);
+    expect(googleSpy.synthesizeMp3).not.toHaveBeenCalled();
     expect(res.provider).toBe('edge');
-    expect(res.buffer.toString()).toBe('recovered-mp3');
+    expect(res.voice).toBe('vi-VN-NamMinhNeural');
+    expect(res.buffer.toString()).toBe('recovered-namminh-mp3');
+  });
+
+  it('never falls back to Google TTS when allowFallback is false even after repeated failures', async () => {
+    const failingEdge: TtsEngine = {
+      synthesizeMp3: vi.fn().mockRejectedValue(new Error('no turn.end received')),
+    };
+    const googleSpy: GoogleTtsEngine = {
+      synthesizeMp3: vi.fn(async () => Buffer.from('google-mp3')),
+    };
+
+    const service = new DubbingService(failingEdge, googleSpy);
+    await expect(
+      service.synthesizeText({
+        text: 'Hoài My lỗi tạm',
+        voice: 'hoaimy_natural',
+        allowFallback: false,
+      }),
+    ).rejects.toThrow(/no turn\.end received/i);
+
+    await expect(
+      service.synthesizeText({
+        text: 'Nam Minh vẫn gọi Edge',
+        voice: 'namminh_warm',
+        allowFallback: false,
+      }),
+    ).rejects.toThrow(/no turn\.end received/i);
+
+    expect(googleSpy.synthesizeMp3).not.toHaveBeenCalled();
+    expect(failingEdge.synthesizeMp3).toHaveBeenCalledTimes(10);
   });
 
   it('falls back to free Google TTS when Edge-TTS fails all retries unless disabled', async () => {

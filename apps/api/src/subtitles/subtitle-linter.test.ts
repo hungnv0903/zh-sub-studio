@@ -121,4 +121,20 @@ describe('subtitle-linter', () => {
     expect(issues).toHaveLength(1);
     expect(issues[0]?.code).toBe('TIMESTAMP_OVERLAP');
   });
+
+  it('ignores disabled cues for all lint rules including overlaps', () => {
+    const cues = [
+      makeCue({ id: 1, startMs: 1000, endMs: 4000, vi: 'Câu một hợp lệ' }),
+      makeCue({
+        id: 2,
+        startMs: 2000,
+        endMs: 2500,
+        vi: 'Dòng này có 汉字 và dài quá 42 ký tự nhưng đã bị vô hiệu hóa hoàn toàn',
+        disabled: true,
+      }),
+      makeCue({ id: 3, startMs: 4000, endMs: 7000, vi: 'Câu ba hợp lệ' }),
+    ];
+
+    expect(lintSubtitles(cues)).toEqual([]);
+  });
 });

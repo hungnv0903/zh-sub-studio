@@ -243,7 +243,7 @@ export class DubbingService {
     }
     const run = this.edgeQueueTail.then(async () => {
       const elapsed = Date.now() - this.lastEdgeCallAt;
-      const minGapMs = 280;
+      const minGapMs = 350;
       if (elapsed < minGapMs) {
         await new Promise((r) => setTimeout(r, minGapMs - elapsed));
       }
@@ -302,12 +302,14 @@ export class DubbingService {
       pitch: normalizePitch(effectivePitch),
     };
 
-    // Circuit-breaker: if Microsoft Edge-TTS just throttled this IP twice in a row,
-    // route directly to free Google TTS during the 60s cooldown so a 37-line batch
-    // finishes in ~10s instead of stalling for minutes.
+    const allowFallback = params.allowFallback !== false;
+
+    // Circuit-breaker applies ONLY when caller explicitly allows Google fallback.
+    // Strict single-voice requests (allowFallback: false) MUST always hit Edge-TTS
+    // and never silently substitute Chị Google even right after an earlier failure.
     if (
       !this.isCustomEdgeEngine &&
-      params.allowFallback !== false &&
+      allowFallback &&
       Date.now() < this.edgeCooldownUntil
     ) {
       const fallbackBuffer = await this.googleEngine.synthesizeMp3(cleanText);
@@ -320,7 +322,12 @@ export class DubbingService {
       };
     }
 
-    const retryDelays = this.isCustomEdgeEngine ? [10, 10] : [600];
+    // Microsoft Edge-TTS frequently drops individual vi-VN WebSocket turns after ~3s
+    // ("no turn.end received") while succeeding on a fresh retry socket. Use progressive
+    // backoff with up to 5 total attempts so Hoài My / Nam Minh complete reliably.
+    const retryDelays = this.isCustomEdgeEngine
+      ? [10, 10, 10, 10]
+      : [650, 1_300, 2_200, 3_200];
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
@@ -346,13 +353,13 @@ export class DubbingService {
       }
     }
 
-    this.edgeConsecutiveFailures += 1;
-    if (!this.isCustomEdgeEngine && this.edgeConsecutiveFailures >= 2) {
-      this.edgeCooldownUntil = Date.now() + 60_000;
-    }
+    if (allowFallback) {
+      this.edgeConsecutiveFailures += 1;
+      if (!this.isCustomEdgeEngine && this.edgeConsecutiveFailures >= 2) {
+        this.edgeCooldownUntil = Date.now() + 60_000;
+      }
 
-    // Automatic free fallback to Google TTS if Microsoft Edge throttles this IP
-    if (params.allowFallback !== false) {
+      // Automatic free fallback to Google TTS only when caller allows fallback
       try {
         const fallbackBuffer = await this.googleEngine.synthesizeMp3(cleanText);
         return {

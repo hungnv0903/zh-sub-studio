@@ -42,6 +42,8 @@ import {
 } from '@/lib/auth-storage';
 import { readByokKeys, saveByokKeys, type ByokKeys } from '@/lib/byok-storage';
 import { useEditorStyleStore } from '@/lib/editor-store';
+import { useExportManagerStore } from '@/lib/export-manager';
+import { useStudioHistoryStore } from '@/lib/studio-history';
 import {
   deleteLocalVideoForProject,
   loadLocalVideoForProject,
@@ -221,10 +223,50 @@ export function SubtitleStudio() {
   // Editing & dirty state tracking
   const dirtyCueIdsRef = useRef<Set<number>>(new Set());
   const fullReplaceDirtyRef = useRef(false);
+  const activeCuesRef = useRef<SubtitleCue[]>([]);
   const [dirtyCount, setDirtyCount] = useState(0);
   const [savingCues, setSavingCues] = useState(false);
   const [hasSavedCurrent, setHasSavedCurrent] = useState(false);
   const studioDirty = useEditorStyleStore((s) => s.dirty);
+  const activeExportJob = useExportManagerStore((s) => s.activeJob);
+  const lastCompletedExport = useExportManagerStore((s) => s.lastCompleted);
+  const lastExportError = useExportManagerStore((s) => s.lastError);
+  const dismissCompletedExport = useExportManagerStore((s) => s.dismissCompleted);
+  const dismissExportError = useExportManagerStore((s) => s.dismissError);
+
+  // Warn before accidental reload while a background MP4 export is running
+  useEffect(() => {
+    if (!activeExportJob) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [activeExportJob]);
+
+  // Surface background export completion / failure via the top-center auto-dismiss toast
+  useEffect(() => {
+    if (!lastCompletedExport || lastCompletedExport.dismissed) return;
+    const timer = window.setTimeout(() => {
+      setNotice(
+        `Đã xuất xong MP4: "${lastCompletedExport.projectTitle}" (${(lastCompletedExport.record.size / (1024 * 1024)).toFixed(1)} MB).`,
+      );
+      dismissCompletedExport();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [lastCompletedExport, dismissCompletedExport]);
+
+  useEffect(() => {
+    if (!lastExportError || lastExportError.dismissed) return;
+    const timer = window.setTimeout(() => {
+      setApiError(
+        `Xuất "${lastExportError.projectTitle}" lỗi: ${lastExportError.message}`,
+      );
+      dismissExportError();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [lastExportError, dismissExportError]);
 
   // Glossary & translation states
   const [extractingGlossary, setExtractingGlossary] = useState(false);
@@ -277,7 +319,10 @@ export function SubtitleStudio() {
       try {
         const profile = await apiClient.me();
         if (!active) return;
-        saveAuthSession({ token: stored.token, user: profile });
+        saveAuthSession(
+          { token: stored.token, user: profile },
+          stored.remember ?? true,
+        );
         setCurrentUser(profile);
       } catch {
         if (!active) return;
@@ -445,8 +490,11 @@ export function SubtitleStudio() {
     setShowVideoHome(true);
   }, []);
 
-  const handleAuthenticated = (session: AuthResponse) => {
-    saveAuthSession(session);
+  const handleAuthenticated = (
+    session: AuthResponse,
+    rememberMe: boolean = true,
+  ) => {
+    saveAuthSession(session, rememberMe);
     setAuthNotice(null);
     setCurrentUser(session.user);
     goToHome();
@@ -599,7 +647,12 @@ export function SubtitleStudio() {
     setProjects((prev) => prev.map((p) => (p._id === updated._id ? updated : p)));
   };
 
+  useEffect(() => {
+    activeCuesRef.current = activeProject?.cues ?? [];
+  }, [activeProject?.cues]);
+
   const handleChangeVi = useCallback((cueId: number, value: string) => {
+    const beforeCues = activeCuesRef.current;
     dirtyCueIdsRef.current.add(cueId);
     setDirtyCount(dirtyCueIdsRef.current.size);
     setHasSavedCurrent(false);
@@ -608,6 +661,13 @@ export function SubtitleStudio() {
       const nextCues = prev.cues.map((cue) =>
         cue.id === cueId ? { ...cue, vi: value } : cue,
       );
+      activeCuesRef.current = nextCues;
+      useStudioHistoryStore.getState().recordCuesChange({
+        before: beforeCues.length > 0 ? beforeCues : prev.cues,
+        after: nextCues,
+        label: `Sửa phụ đề #${cueId}`,
+        mergeKey: `cue-text-${cueId}`,
+      });
       writeCuesDraft(prev._id, {
         cues: nextCues,
         dirtyIds: Array.from(dirtyCueIdsRef.current),
@@ -622,7 +682,9 @@ export function SubtitleStudio() {
       nextCues: SubtitleCue[],
       changedCueIds?: number[],
       forceFullReplace: boolean = false,
+      historyLabel?: string,
     ) => {
+      const beforeCues = activeCuesRef.current;
       const ids = changedCueIds ?? nextCues.map((c) => c.id);
       for (const id of ids) {
         dirtyCueIdsRef.current.add(id);
@@ -634,6 +696,12 @@ export function SubtitleStudio() {
         if (forceFullReplace || prev.cues.length !== nextCues.length) {
           fullReplaceDirtyRef.current = true;
         }
+        activeCuesRef.current = nextCues;
+        useStudioHistoryStore.getState().recordCuesChange({
+          before: beforeCues.length > 0 ? beforeCues : prev.cues,
+          after: nextCues,
+          label: historyLabel ?? 'Chỉnh phụ đề / Timeline',
+        });
         writeCuesDraft(prev._id, {
           cues: nextCues,
           dirtyIds: Array.from(dirtyCueIdsRef.current),
@@ -644,6 +712,72 @@ export function SubtitleStudio() {
     },
     [],
   );
+
+  const handleRestoreCuesFromHistory = useCallback((restoredCues: SubtitleCue[]) => {
+    setHasSavedCurrent(false);
+    setActiveProject((prev) => {
+      if (!prev) return prev;
+      const prevById = new Map(prev.cues.map((c) => [c.id, c]));
+      const lengthOrIdsChanged =
+        prev.cues.length !== restoredCues.length ||
+        restoredCues.some((c, idx) => prev.cues[idx]?.id !== c.id);
+      if (lengthOrIdsChanged) {
+        fullReplaceDirtyRef.current = true;
+        for (const c of restoredCues) {
+          dirtyCueIdsRef.current.add(c.id);
+        }
+      } else {
+        for (const c of restoredCues) {
+          const old = prevById.get(c.id);
+          if (
+            !old ||
+            old.vi !== c.vi ||
+            old.zh !== c.zh ||
+            old.startMs !== c.startMs ||
+            old.endMs !== c.endMs ||
+            Boolean(old.disabled) !== Boolean(c.disabled)
+          ) {
+            dirtyCueIdsRef.current.add(c.id);
+          }
+        }
+      }
+      setDirtyCount(dirtyCueIdsRef.current.size);
+      activeCuesRef.current = restoredCues;
+      writeCuesDraft(prev._id, {
+        cues: restoredCues,
+        dirtyIds: Array.from(dirtyCueIdsRef.current),
+        fullReplace: fullReplaceDirtyRef.current,
+      });
+      return { ...prev, cues: restoredCues };
+    });
+  }, []);
+
+  const handleToggleCueDisabled = useCallback((cueId: number) => {
+    const beforeCues = activeCuesRef.current;
+    dirtyCueIdsRef.current.add(cueId);
+    setDirtyCount(dirtyCueIdsRef.current.size);
+    setHasSavedCurrent(false);
+    setActiveProject((prev) => {
+      if (!prev) return prev;
+      const target = prev.cues.find((c) => c.id === cueId);
+      const nextDisabled = !target?.disabled;
+      const nextCues = prev.cues.map((cue) =>
+        cue.id === cueId ? { ...cue, disabled: nextDisabled } : cue,
+      );
+      activeCuesRef.current = nextCues;
+      useStudioHistoryStore.getState().recordCuesChange({
+        before: beforeCues.length > 0 ? beforeCues : prev.cues,
+        after: nextCues,
+        label: nextDisabled ? `Bỏ qua phụ đề #${cueId}` : `Bật lại phụ đề #${cueId}`,
+      });
+      writeCuesDraft(prev._id, {
+        cues: nextCues,
+        dirtyIds: Array.from(dirtyCueIdsRef.current),
+        fullReplace: fullReplaceDirtyRef.current,
+      });
+      return { ...prev, cues: nextCues };
+    });
+  }, []);
 
   const handleAutoSplitLongCues = async () => {
     if (!activeProject) return;
@@ -711,6 +845,7 @@ export function SubtitleStudio() {
               endTime: cue.endTime,
               startMs: cue.startMs,
               endMs: cue.endMs,
+              disabled: Boolean(cue.disabled),
             }));
           updated = await apiClient.saveCues(activeProject._id, updates);
           savedCueCount = updates.length;
@@ -769,12 +904,22 @@ export function SubtitleStudio() {
   };
 
   const handleRequestExport = () => {
-    if (dirtyCount > 0 || studioDirty) {
+    const isExportingThis = Boolean(
+      activeProject && activeExportJob?.cacheProjectKey === activeProject._id,
+    );
+    if (!isExportingThis && (dirtyCount > 0 || studioDirty)) {
       setSaveBeforeExportOpen(true);
       return;
     }
     setBurnTriggerSeq((s) => s + 1);
   };
+
+  const handleOpenExportFromPill = useCallback((projectId?: string) => {
+    if (!projectId) return;
+    setShowVideoHome(false);
+    setSelectedId(projectId);
+    useExportManagerStore.getState().requestOpenModal(projectId);
+  }, []);
 
   const handleConfirmSaveAndExport = async () => {
     const saved = await handleSaveCues();
@@ -1065,8 +1210,17 @@ export function SubtitleStudio() {
                 onClick={handleRequestExport}
                 className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 transition-opacity cursor-pointer"
               >
-                <Film className="h-3.5 w-3.5" />
-                Xuất
+                {activeExportJob?.cacheProjectKey === activeProject._id ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Xuất ({activeExportJob.progress}%)
+                  </>
+                ) : (
+                  <>
+                    <Film className="h-3.5 w-3.5" />
+                    Xuất
+                  </>
+                )}
               </button>
             </>
           ) : (
@@ -1185,6 +1339,7 @@ export function SubtitleStudio() {
               setShowVideoHome(false);
               setSelectedId(projectId);
             }}
+            onOpenExportModal={handleOpenExportFromPill}
             onRenameProject={handleRenameProject}
             onDeleteProject={handleDeleteProject}
             onSignOut={() => handleSignOut()}
@@ -1234,7 +1389,9 @@ export function SubtitleStudio() {
           onStartTranslation={() => void handleStartTranslation()}
           onAutoSplitLongCues={() => void handleAutoSplitLongCues()}
           onChangeVi={handleChangeVi}
+          onToggleCueDisabled={handleToggleCueDisabled}
           onReplaceCues={handleReplaceCues}
+          onRestoreCuesFromHistory={handleRestoreCuesFromHistory}
           onRequestRewrite={(cue) => void handleRequestRewrite(cue)}
           onExtractGlossary={handleExtractGlossary}
           onSaveGlossary={handleSaveGlossary}

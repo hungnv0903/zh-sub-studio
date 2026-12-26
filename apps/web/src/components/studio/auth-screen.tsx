@@ -11,13 +11,18 @@ import {
   Sparkles,
   Subtitles,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { apiClient } from '@/lib/api-client';
+import {
+  clearRememberedCredentials,
+  loadRememberedCredentials,
+  saveRememberedCredentials,
+} from '@/lib/auth-storage';
 import type { AuthResponse } from '@/lib/types';
 import { BuSubLogo } from './busub-logo';
 
 interface AuthScreenProps {
-  onAuthenticated: (session: AuthResponse) => void;
+  onAuthenticated: (session: AuthResponse, rememberMe: boolean) => void;
   initialNotice?: string | null;
 }
 
@@ -26,9 +31,25 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
+  const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(initialNotice ?? null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadRememberedCredentials().then((creds) => {
+      if (cancelled || !creds) return;
+      setEmail(creds.email);
+      setPassword(creds.password);
+      setRememberMe(true);
+      setHasSavedCredentials(Boolean(creds.email && creds.password));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,7 +75,12 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
         mode === 'login'
           ? await apiClient.login(trimmedEmail, password)
           : await apiClient.register(trimmedEmail, password);
-      onAuthenticated(session);
+      if (rememberMe) {
+        await saveRememberedCredentials(trimmedEmail, password);
+      } else {
+        await clearRememberedCredentials();
+      }
+      onAuthenticated(session, rememberMe);
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : 'Không thể xác thực tài khoản.';
       if (raw.toLowerCase().includes('invalid email or password')) {
@@ -215,8 +241,9 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                   <Mail className="h-4 w-4 text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="email"
+                    name="email"
                     required
-                    autoComplete="email"
+                    autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="creator@busub.vn"
@@ -233,6 +260,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                   <Lock className="h-4 w-4 text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
+                    name="password"
                     required
                     autoComplete={
                       mode === 'login' ? 'current-password' : 'new-password'
@@ -266,6 +294,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                     <Lock className="h-4 w-4 text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type={showPassword ? 'text' : 'password'}
+                      name="confirmPassword"
                       required
                       autoComplete="new-password"
                       value={confirmPassword}
@@ -276,6 +305,40 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                   </div>
                 </label>
               )}
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <label className="inline-flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setRememberMe(checked);
+                      if (!checked && hasSavedCredentials) {
+                        void clearRememberedCredentials();
+                        setHasSavedCredentials(false);
+                      }
+                    }}
+                    className="h-3.5 w-3.5 rounded accent-primary cursor-pointer"
+                  />
+                  <span>Ghi nhớ mật khẩu</span>
+                </label>
+
+                {mode === 'login' && hasSavedCredentials ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void clearRememberedCredentials();
+                      setHasSavedCredentials(false);
+                      setPassword('');
+                      setRememberMe(false);
+                    }}
+                    className="text-[11px] text-on-surface-variant hover:text-coral transition-colors cursor-pointer"
+                  >
+                    Xóa mật khẩu đã nhớ
+                  </button>
+                ) : null}
+              </div>
 
               <button
                 type="submit"

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  useCallback,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -17,6 +18,7 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  FlipHorizontal2,
   Image as ImageIcon,
   Loader2,
   LocateFixed,
@@ -24,9 +26,9 @@ import {
   Mic,
   Minimize2,
   Move,
+  Palette,
   Pause,
   Play,
-  Redo2,
   RefreshCw,
   Replace,
   RotateCcw,
@@ -36,6 +38,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Square,
   Trash2,
   Type,
   Undo2,
@@ -72,6 +75,8 @@ import {
   synthesizeSingleCueDubbing,
 } from '@/lib/dubbing-engine';
 import { useEditorStyleStore } from '@/lib/editor-store';
+import { useExportManagerStore } from '@/lib/export-manager';
+import { useStudioHistoryStore } from '@/lib/studio-history';
 import {
   deleteDubbingCacheForProject,
   loadDubbingCacheForProject,
@@ -81,6 +86,8 @@ import {
 import {
   DUBBING_VOICE_PRESETS,
   STYLE_PRESETS,
+  VIDEO_COLOR_PRESETS,
+  buildVideoCssFilter,
   drawSubtitleOnCanvas,
   generateStyledAss,
   hexToRgba,
@@ -133,11 +140,14 @@ interface StudioNleWorkspaceProps {
   onStartTranslation: () => void;
   onAutoSplitLongCues: () => void;
   onChangeVi: (cueId: number, value: string) => void;
+  onToggleCueDisabled: (cueId: number) => void;
   onReplaceCues: (
     nextCues: SubtitleCue[],
     changedCueIds?: number[],
     forceFullReplace?: boolean,
+    historyLabel?: string,
   ) => void;
+  onRestoreCuesFromHistory: (cues: SubtitleCue[]) => void;
   onRequestRewrite: (cue: SubtitleCue) => void;
   onExtractGlossary: () => Promise<void>;
   onSaveGlossary: (
@@ -154,8 +164,8 @@ const MIN_LEFT_PCT = 26;
 const MAX_LEFT_PCT = 54;
 
 type LeftPanelTab = 'script' | 'glossary';
-type InspectorTab = 'preset' | 'blur' | 'style' | 'voice';
-type QaFilter = 'all' | 'issues' | 'errors' | 'untranslated';
+type InspectorTab = 'preset' | 'blur' | 'style' | 'effects' | 'voice';
+type QaFilter = 'all' | 'issues' | 'errors' | 'untranslated' | 'disabled';
 type DragMode =
   | 'subtitle'
   | 'blur-move'
@@ -260,7 +270,9 @@ export function StudioNleWorkspace({
   onStartTranslation,
   onAutoSplitLongCues,
   onChangeVi,
+  onToggleCueDisabled,
   onReplaceCues,
+  onRestoreCuesFromHistory,
   onRequestRewrite,
   onExtractGlossary,
   onSaveGlossary,
@@ -272,6 +284,7 @@ export function StudioNleWorkspace({
   const dubAbortRef = useRef<AbortController | null>(null);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgBlurCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -293,6 +306,10 @@ export function StudioNleWorkspace({
   } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [showSafeZone, setShowSafeZone] = useState(false);
+  const [snapGuides, setSnapGuides] = useState<{
+    vertical: boolean;
+    horizontal: boolean;
+  }>({ vertical: false, horizontal: false });
   const [autoFollowPlayback, setAutoFollowPlayback] = useState(true);
   const [theaterMode, setTheaterMode] = useState(false);
   const [leftPct, setLeftPct] = useState<number>(DEFAULT_LEFT_PCT);
@@ -326,9 +343,16 @@ export function StudioNleWorkspace({
   });
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [segmentPlayCueId, setSegmentPlayCueId] = useState<number | null>(null);
+  const segmentPlayRef = useRef<{ cueId: number; endMs: number } | null>(null);
   const [selectedCueId, setSelectedCueId] = useState<number | null>(
     project.cues[0]?.id ?? null,
   );
+
+  const clearSegmentPlay = useCallback(() => {
+    segmentPlayRef.current = null;
+    setSegmentPlayCueId(null);
+  }, []);
 
   const [burnOpen, setBurnOpen] = useState(false);
   const [ocrOpen, setOcrOpen] = useState(false);
@@ -392,6 +416,22 @@ export function StudioNleWorkspace({
   };
 
   const activeVideoFile = externalVideoFile ?? localVideoFile;
+  const openModalRequest = useExportManagerStore((s) => s.openModalRequest);
+  const clearOpenModalRequest = useExportManagerStore(
+    (s) => s.clearOpenModalRequest,
+  );
+
+  // Open export modal when user clicks "Mở" / "Xem trước" on the global FloatingExportPill
+  useEffect(() => {
+    if (openModalRequest && openModalRequest.projectId === project._id) {
+      const timer = window.setTimeout(() => {
+        setBurnOpen(true);
+        clearOpenModalRequest();
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [openModalRequest, project._id, clearOpenModalRequest]);
 
   const lastBurnSeqRef = useRef(burnTriggerSeq);
   useEffect(() => {
@@ -469,6 +509,34 @@ export function StudioNleWorkspace({
   const updateDubbing = useEditorStyleStore((s) => s.updateDubbing);
   const resetStyle = useEditorStyleStore((s) => s.resetStyle);
 
+  // Unified Studio Undo / Redo across timeline, subtitles, video canvas & inspector
+  const historyPast = useStudioHistoryStore((s) => s.past);
+  const historyFuture = useStudioHistoryStore((s) => s.future);
+  const canUndo = historyPast.length > 0;
+  const canRedo = historyFuture.length > 0;
+  const undoLabel = historyPast[historyPast.length - 1]?.label;
+  const redoLabel = historyFuture[historyFuture.length - 1]?.label;
+
+  const handleStudioUndo = useCallback(() => {
+    const entry = useStudioHistoryStore.getState().popUndo();
+    if (!entry) return;
+    if (entry.kind === 'style' && entry.beforeStyle) {
+      useEditorStyleStore.getState().restoreSnapshot(entry.beforeStyle);
+    } else if (entry.kind === 'cues' && entry.beforeCues) {
+      onRestoreCuesFromHistory(entry.beforeCues);
+    }
+  }, [onRestoreCuesFromHistory]);
+
+  const handleStudioRedo = useCallback(() => {
+    const entry = useStudioHistoryStore.getState().popRedo();
+    if (!entry) return;
+    if (entry.kind === 'style' && entry.afterStyle) {
+      useEditorStyleStore.getState().restoreSnapshot(entry.afterStyle);
+    } else if (entry.kind === 'cues' && entry.afterCues) {
+      onRestoreCuesFromHistory(entry.afterCues);
+    }
+  }, [onRestoreCuesFromHistory]);
+
   // Load cached dubbing audio from IndexedDB when switching projects
   useEffect(() => {
     let active = true;
@@ -515,8 +583,15 @@ export function StudioNleWorkspace({
   );
 
   const cues = project.cues;
+  const disabledCuesCount = useMemo(
+    () => cues.filter((c) => c.disabled).length,
+    [cues],
+  );
   const translatedCuesCount = useMemo(
-    () => cues.filter((c) => cleanSubtitleForDubbing(c.vi?.trim() || '').length > 0).length,
+    () =>
+      cues.filter(
+        (c) => !c.disabled && cleanSubtitleForDubbing(c.vi?.trim() || '').length > 0,
+      ).length,
     [cues],
   );
 
@@ -552,7 +627,10 @@ export function StudioNleWorkspace({
 
   const staleDubbingCueIds = useMemo(() => {
     const stale = new Set<number>();
+    const expectedProvider =
+      dubbing.voiceId === 'google_vi_female' ? 'google' : 'edge';
     for (const cue of cues) {
+      if (cue.disabled) continue;
       const text = cleanSubtitleForDubbing(cue.vi?.trim() || '');
       if (!text) continue;
       const expectedHash = computeDubbingCueHash(
@@ -562,7 +640,11 @@ export function StudioNleWorkspace({
         dubbing.pitchHz,
       );
       const cached = dubClips[cue.id];
-      if (!cached || cached.hash !== expectedHash || !cached.provider) {
+      if (
+        !cached ||
+        cached.hash !== expectedHash ||
+        cached.provider !== expectedProvider
+      ) {
         stale.add(cue.id);
       }
     }
@@ -684,6 +766,37 @@ export function StudioNleWorkspace({
     duckedIntervals,
   ]);
 
+  // High-precision 60fps auto-stop when playing a single subtitle segment via its speaker button
+  useEffect(() => {
+    if (segmentPlayCueId === null || !playing) return;
+    let rafId = 0;
+    const tick = () => {
+      const seg = segmentPlayRef.current;
+      const el = videoRef.current;
+      if (!seg || !el || el.paused) return;
+      const nowMs = el.currentTime * 1000;
+      if (nowMs >= seg.endMs - 12) {
+        el.pause();
+        const clampedSec = Math.min(
+          Number.isFinite(el.duration) ? el.duration : seg.endMs / 1000,
+          seg.endMs / 1000,
+        );
+        el.currentTime = clampedSec;
+        setCurrentTimeMs(seg.endMs);
+        if (dubAudioRef.current) {
+          dubAudioRef.current.pause();
+          dubAudioRef.current.currentTime = clampedSec;
+        }
+        segmentPlayRef.current = null;
+        setSegmentPlayCueId(null);
+        return;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [segmentPlayCueId, playing]);
+
   // Pause/resume dubbing audio immediately if toggled mid-playback
   useEffect(() => {
     const dubEl = dubAudioRef.current;
@@ -715,18 +828,11 @@ export function StudioNleWorkspace({
 
   const activePlaybackCueId = activeTimeCue?.id ?? null;
 
-  // Auto-scroll inner cue list to keep the currently playing subtitle centered
-  useEffect(() => {
-    if (!autoFollowPlayback || !playing || leftTab !== 'script' || activePlaybackCueId === null) {
-      return;
-    }
-    if (document.activeElement?.tagName === 'TEXTAREA') {
-      return;
-    }
+  const scrollCueCardIntoView = useCallback((cueId: number) => {
     const container = cueListRef.current;
     if (!container) return;
     const target = container.querySelector<HTMLElement>(
-      `[data-cue-id="${activePlaybackCueId}"]`,
+      `[data-cue-id="${cueId}"]`,
     );
     if (!target) return;
 
@@ -739,10 +845,47 @@ export function StudioNleWorkspace({
       offsetInside - container.clientHeight / 2 + target.offsetHeight / 2,
     );
     container.scrollTo({ top: nextScrollTop, behavior: 'smooth' });
-  }, [autoFollowPlayback, playing, leftTab, activePlaybackCueId]);
+  }, []);
 
-  const previewCue = activeTimeCue ?? (videoUrl ? undefined : focusedCue ?? undefined);
-  const previewText = previewCue ? previewCue.vi?.trim() || previewCue.zh : '';
+  const [timelineScrollReq, setTimelineScrollReq] = useState<{
+    cueId: number;
+    seq: number;
+  } | null>(null);
+
+  // Smoothly scroll the bilingual script panel whenever the user clicks a cue on the Timeline
+  useEffect(() => {
+    if (!timelineScrollReq || leftTab !== 'script') return;
+    const { cueId } = timelineScrollReq;
+    const rafId = window.requestAnimationFrame(() => {
+      scrollCueCardIntoView(cueId);
+    });
+    const refineTimer = window.setTimeout(() => {
+      scrollCueCardIntoView(cueId);
+    }, 120);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(refineTimer);
+    };
+  }, [timelineScrollReq, leftTab, scrollCueCardIntoView]);
+
+  // Auto-scroll inner cue list to keep the currently playing subtitle centered
+  useEffect(() => {
+    if (!autoFollowPlayback || !playing || leftTab !== 'script' || activePlaybackCueId === null) {
+      return;
+    }
+    if (document.activeElement?.tagName === 'TEXTAREA') {
+      return;
+    }
+    scrollCueCardIntoView(activePlaybackCueId);
+  }, [autoFollowPlayback, playing, leftTab, activePlaybackCueId, scrollCueCardIntoView]);
+
+  const previewCue =
+    activeTimeCue ??
+    (videoUrl ? undefined : focusedCue && !focusedCue.disabled ? focusedCue : undefined);
+  const previewText =
+    previewCue && !previewCue.disabled
+      ? previewCue.vi?.trim() || previewCue.zh
+      : '';
 
   const activeCueProgress = useMemo(() => {
     if (!previewCue) return 0.5;
@@ -769,6 +912,98 @@ export function StudioNleWorkspace({
     );
   }, [previewText, style, overlay, activeCueProgress, outputDims.width, outputDims.height]);
 
+  const videoCssFilter = useMemo(
+    () => buildVideoCssFilter(videoEdit),
+    [videoEdit],
+  );
+  const videoZoom = Math.min(1.35, Math.max(1, videoEdit.zoom ?? 1));
+  const videoTransform = useMemo(() => {
+    const flip = Boolean(videoEdit.flipHorizontal);
+    if (!flip && videoZoom <= 1.001) return undefined;
+    const sx = flip ? -videoZoom : videoZoom;
+    return `scale(${sx.toFixed(3)}, ${videoZoom.toFixed(3)})`;
+  }, [videoEdit.flipHorizontal, videoZoom]);
+
+  const useBlurredBgPreview = Boolean(
+    activeVideoFile &&
+      videoUrl &&
+      videoEdit.aspectRatio !== 'original' &&
+      videoEdit.backgroundMode === 'blur',
+  );
+
+  // Paint lightweight 180px blurred video background frame behind letterboxed aspect ratios
+  useEffect(() => {
+    if (!useBlurredBgPreview) return;
+    const videoEl = videoRef.current;
+    const bgCanvas = bgBlurCanvasRef.current;
+    if (!videoEl || !bgCanvas) return;
+    const ctx = bgCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const paint = () => {
+      if (videoEl.readyState < 2 || videoEl.videoWidth === 0) return;
+      const cw = bgCanvas.width;
+      const ch = bgCanvas.height;
+      const sw = videoEl.videoWidth;
+      const sh = videoEl.videoHeight;
+      const scale = Math.max(cw / sw, ch / sh);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      const dx = (cw - dw) / 2;
+      const dy = (ch - dh) / 2;
+      ctx.save();
+      ctx.clearRect(0, 0, cw, ch);
+      if (videoEdit.flipHorizontal) {
+        ctx.translate(cw, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(videoEl, dx, dy, dw, dh);
+      ctx.restore();
+    };
+
+    paint();
+    videoEl.addEventListener('loadeddata', paint);
+    videoEl.addEventListener('seeked', paint);
+
+    let rafId = 0;
+    let lastPaint = 0;
+    const loop = (ts: number) => {
+      if (ts - lastPaint >= 50) {
+        lastPaint = ts;
+        paint();
+      }
+      rafId = window.requestAnimationFrame(loop);
+    };
+    if (playing) {
+      rafId = window.requestAnimationFrame(loop);
+    }
+
+    return () => {
+      videoEl.removeEventListener('loadeddata', paint);
+      videoEl.removeEventListener('seeked', paint);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [useBlurredBgPreview, playing, videoEdit.flipHorizontal, currentTimeMs]);
+
+  const stageFadeOverlayOpacity = useMemo(() => {
+    if (!videoEdit.fadeInOut) return 0;
+    const startMs = Math.max(0, videoEdit.trimStartMs);
+    const endMs =
+      videoEdit.trimEndMs !== null && videoEdit.trimEndMs > startMs
+        ? videoEdit.trimEndMs
+        : videoMeta.durationMs;
+    if (endMs - startMs <= 600) return 0;
+    const inAlpha = Math.min(1, Math.max(0, (currentTimeMs - startMs) / 500));
+    const outAlpha = Math.min(1, Math.max(0, (endMs - currentTimeMs) / 500));
+    return Math.max(0, 1 - Math.min(inAlpha, outAlpha));
+  }, [
+    videoEdit.fadeInOut,
+    videoEdit.trimStartMs,
+    videoEdit.trimEndMs,
+    videoMeta.durationMs,
+    currentTimeMs,
+  ]);
+
   // Global keyboard shortcuts: Ctrl+Z / Ctrl+Y / Space
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -783,17 +1018,15 @@ export function StudioNleWorkspace({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (isEditing) return;
         e.preventDefault();
-        if (e.shiftKey) useEditorStyleStore.temporal.getState().redo();
-        else useEditorStyleStore.temporal.getState().undo();
-        useEditorStyleStore.getState().markDirty();
+        if (e.shiftKey) handleStudioRedo();
+        else handleStudioUndo();
         return;
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         if (isEditing) return;
         e.preventDefault();
-        useEditorStyleStore.temporal.getState().redo();
-        useEditorStyleStore.getState().markDirty();
+        handleStudioRedo();
         return;
       }
 
@@ -813,6 +1046,7 @@ export function StudioNleWorkspace({
 
       if (e.code === 'Space' && !isEditing && videoRef.current) {
         e.preventDefault();
+        clearSegmentPlay();
         if (videoRef.current.paused) {
           void videoRef.current.play().catch((err: unknown) => {
             setPlaybackError(
@@ -829,7 +1063,7 @@ export function StudioNleWorkspace({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [theaterMode]);
+  }, [theaterMode, handleStudioUndo, handleStudioRedo, clearSegmentPlay]);
 
   // Split-pane divider pointer handlers
   useEffect(() => {
@@ -869,8 +1103,19 @@ export function StudioNleWorkspace({
     }
   }, [leftPct]);
 
-  // Drag/resize pointer handlers
+  // Drag/resize pointer handlers with CapCut-style magnetic center snap & guide lines
   useEffect(() => {
+    const SNAP_THRESHOLD = 0.02;
+    const RESIZE_SNAP_THRESHOLD = 0.015;
+
+    const updateGuides = (vertical: boolean, horizontal: boolean) => {
+      setSnapGuides((prev) =>
+        prev.vertical === vertical && prev.horizontal === horizontal
+          ? prev
+          : { vertical, horizontal },
+      );
+    };
+
     const handlePointerMove = (e: PointerEvent) => {
       const stage = stageRef.current;
       const drag = dragStateRef.current;
@@ -884,12 +1129,28 @@ export function StudioNleWorkspace({
 
       if (drag.mode === 'subtitle') {
         const rawX = Math.min(0.95, Math.max(0.05, drag.initialX + dx));
-        const snappedX = Math.abs(rawX - 0.5) < 0.025 ? 0.5 : rawX;
-        const nextY = Math.min(0.94, Math.max(0.08, drag.initialY + dy));
-        updateStyle({ positionX: snappedX, positionY: nextY });
+        const rawY = Math.min(0.94, Math.max(0.08, drag.initialY + dy));
+        const snapV = Math.abs(rawX - 0.5) < SNAP_THRESHOLD;
+        const snapH = Math.abs(rawY - 0.5) < SNAP_THRESHOLD;
+        updateGuides(snapV, snapH);
+        updateStyle({
+          positionX: snapV ? 0.5 : rawX,
+          positionY: snapH ? 0.5 : rawY,
+        });
       } else if (drag.mode === 'blur-move') {
-        const nextX = Math.min(1 - drag.initialW, Math.max(0, drag.initialX + dx));
-        const nextY = Math.min(1 - drag.initialH, Math.max(0, drag.initialY + dy));
+        const rawX = Math.min(1 - drag.initialW, Math.max(0, drag.initialX + dx));
+        const rawY = Math.min(1 - drag.initialH, Math.max(0, drag.initialY + dy));
+        const centerX = rawX + drag.initialW / 2;
+        const centerY = rawY + drag.initialH / 2;
+        const snapV = Math.abs(centerX - 0.5) < SNAP_THRESHOLD;
+        const snapH = Math.abs(centerY - 0.5) < SNAP_THRESHOLD;
+        const nextX = snapV
+          ? Math.min(1 - drag.initialW, Math.max(0, 0.5 - drag.initialW / 2))
+          : rawX;
+        const nextY = snapH
+          ? Math.min(1 - drag.initialH, Math.max(0, 0.5 - drag.initialH / 2))
+          : rawY;
+        updateGuides(snapV, snapH);
         updateBlurBox({ x: nextX, y: nextY });
       } else if (drag.mode.startsWith('blur-resize-')) {
         const dir = drag.mode.slice('blur-resize-'.length);
@@ -899,39 +1160,85 @@ export function StudioNleWorkspace({
         let nextH = drag.initialH;
 
         if (dir.includes('w')) {
-          const maxLeft = drag.initialX + drag.initialW - MIN_BLUR_W;
+          const rightEdge = drag.initialX + drag.initialW;
+          const maxLeft = rightEdge - MIN_BLUR_W;
           nextX = Math.min(maxLeft, Math.max(0, drag.initialX + dx));
-          nextW = drag.initialX + drag.initialW - nextX;
+          nextW = rightEdge - nextX;
+          if (Math.abs(nextX + nextW / 2 - 0.5) < RESIZE_SNAP_THRESHOLD) {
+            const snappedLeft = 1 - rightEdge;
+            if (snappedLeft >= 0 && rightEdge - snappedLeft >= MIN_BLUR_W) {
+              nextX = snappedLeft;
+              nextW = rightEdge - snappedLeft;
+            }
+          }
         }
         if (dir.includes('e')) {
-          nextW = Math.min(1 - drag.initialX, Math.max(MIN_BLUR_W, drag.initialW + dx));
+          nextW = Math.min(
+            1 - drag.initialX,
+            Math.max(MIN_BLUR_W, drag.initialW + dx),
+          );
+          if (Math.abs(nextX + nextW / 2 - 0.5) < RESIZE_SNAP_THRESHOLD) {
+            const snappedW = (0.5 - nextX) * 2;
+            if (snappedW >= MIN_BLUR_W && nextX + snappedW <= 1) {
+              nextW = snappedW;
+            }
+          }
         }
         if (dir.includes('n')) {
-          const maxTop = drag.initialY + drag.initialH - MIN_BLUR_H;
+          const bottomEdge = drag.initialY + drag.initialH;
+          const maxTop = bottomEdge - MIN_BLUR_H;
           nextY = Math.min(maxTop, Math.max(0, drag.initialY + dy));
-          nextH = drag.initialY + drag.initialH - nextY;
+          nextH = bottomEdge - nextY;
+          if (Math.abs(nextY + nextH / 2 - 0.5) < RESIZE_SNAP_THRESHOLD) {
+            const snappedTop = 1 - bottomEdge;
+            if (snappedTop >= 0 && bottomEdge - snappedTop >= MIN_BLUR_H) {
+              nextY = snappedTop;
+              nextH = bottomEdge - snappedTop;
+            }
+          }
         }
         if (dir.includes('s')) {
-          nextH = Math.min(1 - drag.initialY, Math.max(MIN_BLUR_H, drag.initialH + dy));
+          nextH = Math.min(
+            1 - drag.initialY,
+            Math.max(MIN_BLUR_H, drag.initialH + dy),
+          );
+          if (Math.abs(nextY + nextH / 2 - 0.5) < RESIZE_SNAP_THRESHOLD) {
+            const snappedH = (0.5 - nextY) * 2;
+            if (snappedH >= MIN_BLUR_H && nextY + snappedH <= 1) {
+              nextH = snappedH;
+            }
+          }
         }
 
+        const snapV = Math.abs(nextX + nextW / 2 - 0.5) < 0.004;
+        const snapH = Math.abs(nextY + nextH / 2 - 0.5) < 0.004;
+        updateGuides(snapV, snapH);
         updateBlurBox({ x: nextX, y: nextY, width: nextW, height: nextH });
       } else if (drag.mode === 'logo-move') {
-        const nextX = Math.min(0.95, Math.max(0.05, drag.initialX + dx));
-        const nextY = Math.min(0.95, Math.max(0.05, drag.initialY + dy));
-        updateOverlay({ logoX: nextX, logoY: nextY });
+        const rawX = Math.min(0.95, Math.max(0.05, drag.initialX + dx));
+        const rawY = Math.min(0.95, Math.max(0.05, drag.initialY + dy));
+        const snapV = Math.abs(rawX - 0.5) < SNAP_THRESHOLD;
+        const snapH = Math.abs(rawY - 0.5) < SNAP_THRESHOLD;
+        updateGuides(snapV, snapH);
+        updateOverlay({
+          logoX: snapV ? 0.5 : rawX,
+          logoY: snapH ? 0.5 : rawY,
+        });
       }
     };
 
     const handlePointerUp = () => {
       dragStateRef.current.mode = null;
+      updateGuides(false, false);
     };
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, [updateStyle, updateBlurBox, updateOverlay]);
 
@@ -948,7 +1255,13 @@ export function StudioNleWorkspace({
       ) {
         return false;
       }
-      if (qaFilter === 'untranslated' && cue.vi && cue.vi.trim().length > 0) {
+      if (
+        qaFilter === 'untranslated' &&
+        (cue.disabled || (cue.vi && cue.vi.trim().length > 0))
+      ) {
+        return false;
+      }
+      if (qaFilter === 'disabled' && !cue.disabled) {
         return false;
       }
       if (query.length === 0) return true;
@@ -961,6 +1274,7 @@ export function StudioNleWorkspace({
   }, [cues, deferredSearch, qaFilter, issuesByCueId]);
 
   const handleSeekMs = (ms: number) => {
+    clearSegmentPlay();
     const el = videoRef.current;
     const dubEl = dubAudioRef.current;
     setCurrentTimeMs(ms);
@@ -971,6 +1285,53 @@ export function StudioNleWorkspace({
     if (dubEl && Number.isFinite(dubEl.duration)) {
       dubEl.currentTime = Math.min(dubEl.duration, targetSec);
     }
+  };
+
+  const handlePlaySingleCue = (cue: SubtitleCue) => {
+    const el = videoRef.current;
+    if (!el || !videoUrl) {
+      setSelectedCueId(cue.id);
+      handleSeekMs(cue.startMs);
+      return;
+    }
+
+    // Clicking the active segment's button again stops playback immediately
+    if (segmentPlayRef.current?.cueId === cue.id && !el.paused) {
+      clearSegmentPlay();
+      el.pause();
+      return;
+    }
+
+    const dubItem =
+      dubbing.enabled && hasDubbingTrack && !cue.disabled
+        ? dubPlan.find((p) => p.cueId === cue.id)
+        : undefined;
+    const targetEndMs = Math.max(
+      cue.startMs + 150,
+      cue.endMs,
+      dubItem ? dubItem.endMs : cue.endMs,
+    );
+
+    setSelectedCueId(cue.id);
+    const startSec = Math.max(0, cue.startMs / 1000);
+    setCurrentTimeMs(cue.startMs);
+    if (Number.isFinite(el.duration)) {
+      el.currentTime = Math.min(el.duration, startSec);
+    } else {
+      el.currentTime = startSec;
+    }
+    if (dubAudioRef.current && Number.isFinite(dubAudioRef.current.duration)) {
+      dubAudioRef.current.currentTime = Math.min(
+        dubAudioRef.current.duration,
+        startSec,
+      );
+    }
+
+    segmentPlayRef.current = { cueId: cue.id, endMs: targetEndMs };
+    setSegmentPlayCueId(cue.id);
+    void el.play().catch(() => {
+      clearSegmentPlay();
+    });
   };
 
   const handleGenerateAllDubbing = async () => {
@@ -986,27 +1347,33 @@ export function StudioNleWorkspace({
     setDubProgress({ done: 0, total: staleDubbingCueIds.size || translatedCuesCount });
 
     try {
-      const {
-        clips,
-        synthesizedCount,
-        failedCueIds,
-        unifiedToVoiceId,
-      } = await synthesizeProjectDubbing({
-        cues,
-        config: dubbing,
-        existingClips: dubClips,
-        signal: controller.signal,
-        onProgress: (done, total) => setDubProgress({ done, total }),
-      });
+      const { clips, synthesizedCount, failedCueIds } =
+        await synthesizeProjectDubbing({
+          cues,
+          config: dubbing,
+          existingClips: dubClips,
+          signal: controller.signal,
+          onProgress: (done, total) => setDubProgress({ done, total }),
+        });
 
       if (controller.signal.aborted) {
         onNotify('Đã hủy tạo giọng đọc AI.');
         return;
       }
 
-      const effectiveVoiceId = unifiedToVoiceId ?? dubbing.voiceId;
+      const selectedVoiceLabel =
+        DUBBING_VOICE_PRESETS.find((v) => v.id === dubbing.voiceId)?.label ??
+        dubbing.voiceId;
+
+      if (Object.keys(clips).length === 0) {
+        setDubError(
+          `Máy chủ Edge-TTS của Microsoft đang quá tải nên chưa tạo được dòng nào cho giọng "${selectedVoiceLabel}". Hãy thử lại sau ít giây hoặc tự chọn giọng "Chị Google" để tạo tức thì.`,
+        );
+        return;
+      }
+
       const effectiveBaseSpeed = getDubbingBaseSpeedMultiplier(
-        effectiveVoiceId,
+        dubbing.voiceId,
         dubbing.ratePercent,
       );
 
@@ -1020,34 +1387,30 @@ export function StudioNleWorkspace({
 
       setDubClips(clips);
       setDubMasterBlob(masterWavBlob);
-      lastComposedParamsRef.current = `${dubbing.ratePercent}|${dubbing.autoFit}`;
+      const disabledKey = cues
+        .filter((c) => c.disabled)
+        .map((c) => c.id)
+        .join(',');
+      lastComposedParamsRef.current = `${dubbing.ratePercent}|${dubbing.autoFit}|${disabledKey}`;
       void saveDubbingCacheForProject(project._id, clips, masterWavBlob);
 
-      if (unifiedToVoiceId) {
-        updateDubbing({
-          voiceId: unifiedToVoiceId,
-          pitchHz: 0,
-          enabled: true,
-        });
-      } else if (!dubbing.enabled) {
+      if (!dubbing.enabled) {
         updateDubbing({ enabled: true });
       }
 
       const overflowCount = plan.filter((p) => p.overflowMs > 0).length;
       if (failedCueIds.length > 0) {
         setDubError(
-          `Có ${failedCueIds.length} dòng tạo giọng lỗi (#${failedCueIds.slice(0, 5).join(', ')}). Bấm lại để tạo bù.`,
+          `Đã giữ nguyên 100% giọng "${selectedVoiceLabel}" (${plan.length}/${translatedCuesCount} dòng). Còn ${failedCueIds.length} dòng bị Microsoft ngắt kết nối (#${failedCueIds.slice(0, 5).join(', ')}) — bấm lại nút trên để tạo bù đúng giọng này.`,
         );
       }
       if (synthesizedCount === 0) {
-        onNotify(`Đã ghép lại track lồng tiếng (${plan.length} dòng từ cache, giữ đồng nhất tông giọng).`);
-      } else if (unifiedToVoiceId) {
         onNotify(
-          `Edge-TTS đang tạm giới hạn nên đã đồng bộ đủ ${plan.length}/${translatedCuesCount} dòng sang 1 giọng Chị Google (đồng nhất tông giọng).`,
+          `Đã ghép lại track lồng tiếng (${plan.length} dòng từ cache, đồng nhất 100% giọng "${selectedVoiceLabel}").`,
         );
       } else {
         onNotify(
-          `Đã tạo xong giọng AI đồng nhất (${plan.length} dòng${overflowCount > 0 ? `, ${overflowCount} dòng hơi dài` : ''}).`,
+          `Đã tạo ${plan.length}/${translatedCuesCount} dòng đồng nhất 100% giọng "${selectedVoiceLabel}"${overflowCount > 0 ? ` (${overflowCount} dòng hơi dài)` : ''}.`,
         );
       }
     } catch (err: unknown) {
@@ -1068,11 +1431,26 @@ export function StudioNleWorkspace({
     setRegeneratingCueId(cue.id);
     setDubError(null);
     try {
-      const { clip, provider } = await synthesizeSingleCueDubbing({
+      const { clip } = await synthesizeSingleCueDubbing({
         cue,
         config: dubbing,
       });
-      const nextClips = { ...dubClips, [cue.id]: clip };
+      const expectedProvider =
+        dubbing.voiceId === 'google_vi_female' ? 'google' : 'edge';
+      const effectivePitch =
+        dubbing.voiceId === 'google_vi_female' ? 0 : dubbing.pitchHz;
+      const expectedVoicePrefix = `v3|${dubbing.voiceId}|${effectivePitch}|`;
+      // Preserve ONLY clips from the exact same voice + pitch + provider so tracks never mix voices or tones
+      const filteredExisting: Record<number, StoredDubbingClip> = {};
+      for (const [idStr, existing] of Object.entries(dubClips)) {
+        if (
+          existing.provider === expectedProvider &&
+          existing.hash.startsWith(expectedVoicePrefix)
+        ) {
+          filteredExisting[Number(idStr)] = existing;
+        }
+      }
+      const nextClips = { ...filteredExisting, [cue.id]: clip };
       const { masterWavBlob } = await composeMasterDubbingWav({
         cues,
         clips: nextClips,
@@ -1082,16 +1460,16 @@ export function StudioNleWorkspace({
       });
       setDubClips(nextClips);
       setDubMasterBlob(masterWavBlob);
-      lastComposedParamsRef.current = `${dubbing.ratePercent}|${dubbing.autoFit}`;
+      const disabledKey = cues
+        .filter((c) => c.disabled)
+        .map((c) => c.id)
+        .join(',');
+      lastComposedParamsRef.current = `${dubbing.ratePercent}|${dubbing.autoFit}|${disabledKey}`;
       void saveDubbingCacheForProject(project._id, nextClips, masterWavBlob);
       if (!dubbing.enabled) {
         updateDubbing({ enabled: true });
       }
-      onNotify(
-        provider === 'google-fallback'
-          ? `Đã cập nhật dòng #${cue.id} (tự dùng Chị Google miễn phí do Edge-TTS tạm giới hạn).`
-          : `Đã cập nhật giọng đọc AI cho dòng #${cue.id}.`,
-      );
+      onNotify(`Đã cập nhật giọng đọc AI đồng nhất cho dòng #${cue.id}.`);
     } catch (err: unknown) {
       setDubError(
         err instanceof Error
@@ -1103,11 +1481,15 @@ export function StudioNleWorkspace({
     }
   };
 
-  // Instantly re-render Master WAV via pitch-preserving WSOLA whenever Speed or Auto-Fit
-  // changes (works for ALL 5 voices in ~0.25s with zero network requests).
+  // Instantly re-render Master WAV via pitch-preserving WSOLA whenever Speed, Auto-Fit,
+  // or disabled/enabled cue toggles change (works in ~0.25s with zero network requests).
   useEffect(() => {
     if (Object.keys(dubClips).length === 0 || dubGenerating) return;
-    const paramKey = `${dubbing.ratePercent}|${dubbing.autoFit}`;
+    const disabledKey = cues
+      .filter((c) => c.disabled)
+      .map((c) => c.id)
+      .join(',');
+    const paramKey = `${dubbing.ratePercent}|${dubbing.autoFit}|${disabledKey}`;
     if (lastComposedParamsRef.current === null) {
       lastComposedParamsRef.current = paramKey;
       return;
@@ -1389,7 +1771,7 @@ export function StudioNleWorkspace({
                       onNotify('Không có dòng nào thừa dấu , hoặc . ở cuối.');
                       return;
                     }
-                    onReplaceCues(cleaned, changedIds);
+                    onReplaceCues(cleaned, changedIds, false, 'Xóa dấu câu cuối');
                     onNotify(
                       `Đã bỏ dấu , / . cuối ở ${changedIds.length} dòng. Bấm "Lưu" để lưu lên server.`,
                     );
@@ -1421,6 +1803,11 @@ export function StudioNleWorkspace({
                     ['issues', `QA (${qaCounts.total})`],
                     ['errors', `Lỗi (${qaCounts.errors})`],
                     ['untranslated', 'Trống'],
+                    ...(disabledCuesCount > 0 || qaFilter === 'disabled'
+                      ? ([['disabled', `Ẩn (${disabledCuesCount})`]] as Array<
+                          [QaFilter, string]
+                        >)
+                      : []),
                   ] as Array<[QaFilter, string]>
                 ).map(([key, label]) => (
                   <button
@@ -1467,7 +1854,7 @@ export function StudioNleWorkspace({
                                 prevCues: cues,
                                 changedIds: res.changedIds,
                               });
-                              onReplaceCues(res.cues, res.changedIds);
+                              onReplaceCues(res.cues, res.changedIds, false, 'Thay thế hàng loạt');
                               onNotify(
                                 `Đã thay ${res.totalReplacements} vị trí ở ${res.changedIds.length} dòng. Bấm "Lưu" để ghi lên server.`,
                               );
@@ -1506,7 +1893,7 @@ export function StudioNleWorkspace({
                             prevCues: cues,
                             changedIds: res.changedIds,
                           });
-                          onReplaceCues(res.cues, res.changedIds);
+                          onReplaceCues(res.cues, res.changedIds, false, 'Thay thế hàng loạt');
                           onNotify(
                             `Đã thay ${res.totalReplacements} vị trí ở ${res.changedIds.length} dòng. Bấm "Lưu" để ghi lên server.`,
                           );
@@ -1565,9 +1952,13 @@ export function StudioNleWorkspace({
                   </div>
                 ) : (
                   filteredCues.map((cue) => {
-                    const isPlayingHere = playing && activePlaybackCueId === cue.id;
+                    const isDisabled = Boolean(cue.disabled);
+                    const isPlayingHere =
+                      !isDisabled && playing && activePlaybackCueId === cue.id;
                     const isSelected = focusedCue?.id === cue.id;
-                    const cueIssues = issuesByCueId.get(cue.id) ?? [];
+                    const cueIssues = isDisabled
+                      ? []
+                      : issuesByCueId.get(cue.id) ?? [];
                     const hasError = cueIssues.some((i) => i.severity === 'error');
                     const hasWarning = cueIssues.some((i) => i.severity === 'warning');
 
@@ -1580,24 +1971,30 @@ export function StudioNleWorkspace({
                           handleSeekMs(cue.startMs);
                         }}
                         className={`subtitle-row-cv rounded-xl px-2.5 py-2 transition-colors border space-y-1 cursor-pointer ${
-                          isPlayingHere
-                            ? 'bg-primary-container/25 border-primary/80 ring-1 ring-primary/30'
-                            : isSelected
-                              ? 'bg-surface-high border-primary/60'
-                              : hasError
-                                ? 'bg-coral-container/20 border-coral/35 hover:bg-coral-container/30'
-                                : hasWarning
-                                  ? 'bg-warning/5 border-warning/30 hover:bg-surface-high'
-                                  : 'bg-surface-container border-transparent hover:bg-surface-high'
+                          isDisabled
+                            ? isSelected
+                              ? 'opacity-65 bg-surface-lowest border-dashed border-primary/50'
+                              : 'opacity-55 bg-surface-lowest/70 border-dashed border-outline-variant/60 hover:opacity-80'
+                            : isPlayingHere
+                              ? 'bg-primary-container/25 border-primary/80 ring-1 ring-primary/30'
+                              : isSelected
+                                ? 'bg-surface-high border-primary/60'
+                                : hasError
+                                  ? 'bg-coral-container/20 border-coral/35 hover:bg-coral-container/30'
+                                  : hasWarning
+                                    ? 'bg-warning/5 border-warning/30 hover:bg-surface-high'
+                                    : 'bg-surface-container border-transparent hover:bg-surface-high'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span
                               className={`font-mono text-[10px] font-semibold tabular-nums px-1.5 py-0.5 rounded-full ${
-                                isSelected
-                                  ? 'bg-primary text-primary-foreground'
-                                  : 'bg-surface-highest text-on-surface-variant'
+                                isDisabled
+                                  ? 'bg-surface-high text-on-surface-variant line-through'
+                                  : isSelected
+                                    ? 'bg-primary text-primary-foreground'
+                                    : 'bg-surface-highest text-on-surface-variant'
                               }`}
                             >
                               #{cue.id}
@@ -1606,6 +2003,11 @@ export function StudioNleWorkspace({
                               {msToSrtTime(cue.startMs).slice(3, 11)} →{' '}
                               {msToSrtTime(cue.endMs).slice(3, 11)}
                             </span>
+                            {isDisabled ? (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-surface-highest px-1.5 py-0 text-[10px] font-semibold text-on-surface-variant">
+                                Bỏ qua
+                              </span>
+                            ) : null}
                             {cueIssues.map((issue, idx) => (
                               <span
                                 key={`${issue.code}-${idx}`}
@@ -1623,7 +2025,7 @@ export function StudioNleWorkspace({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            {hasDubbingTrack ? (
+                            {hasDubbingTrack && !isDisabled ? (
                               <button
                                 type="button"
                                 aria-label={`Tạo lại giọng AI dòng ${cue.id}`}
@@ -1660,35 +2062,79 @@ export function StudioNleWorkspace({
                               </button>
                             ) : null}
 
+                            {!isDisabled ? (
+                              <button
+                                type="button"
+                                aria-label={`Dịch lại dòng ${cue.id}`}
+                                title="AI viết lại dòng này"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedCueId(cue.id);
+                                  onRequestRewrite(cue);
+                                }}
+                                className="h-6 rounded-full bg-surface-container px-2 text-[10px] font-semibold text-on-surface hover:bg-surface-highest inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <RefreshCw className="h-2.5 w-2.5 text-primary" />
+                                Dịch lại
+                              </button>
+                            ) : null}
+
                             <button
                               type="button"
-                              aria-label={`Dịch lại dòng ${cue.id}`}
-                              title="AI viết lại dòng này"
+                              aria-label={
+                                isDisabled
+                                  ? `Bật lại dòng phụ đề ${cue.id}`
+                                  : `Vô hiệu hóa dòng phụ đề ${cue.id}`
+                              }
+                              title={
+                                isDisabled
+                                  ? 'Bật lại dòng sub này (hiển thị & lồng tiếng trở lại)'
+                                  : 'Vô hiệu hóa / bỏ qua dòng sub này (không hiện & không lồng tiếng)'
+                              }
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedCueId(cue.id);
-                                onRequestRewrite(cue);
+                                onToggleCueDisabled(cue.id);
                               }}
-                              className="h-6 rounded-full bg-surface-container px-2 text-[10px] font-semibold text-on-surface hover:bg-surface-highest inline-flex items-center gap-1 cursor-pointer"
+                              className={`h-6 w-6 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                isDisabled
+                                  ? 'bg-surface-highest text-on-surface hover:text-primary'
+                                  : 'bg-surface-container text-on-surface-variant hover:text-coral'
+                              }`}
                             >
-                              <RefreshCw className="h-2.5 w-2.5 text-primary" />
-                              Dịch lại
+                              {isDisabled ? (
+                                <EyeOff className="h-3 w-3" />
+                              ) : (
+                                <Eye className="h-3 w-3" />
+                              )}
                             </button>
 
                             <button
                               type="button"
-                              aria-label={`Phát từ dòng ${cue.id}`}
+                              aria-label={
+                                segmentPlayCueId === cue.id && playing
+                                  ? `Dừng phát đoạn dòng ${cue.id}`
+                                  : `Nghe thử đoạn dòng ${cue.id}`
+                              }
+                              title={
+                                segmentPlayCueId === cue.id && playing
+                                  ? 'Đang phát đoạn này — bấm để dừng'
+                                  : 'Phát đúng đoạn video của dòng sub này rồi tự dừng'
+                              }
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedCueId(cue.id);
-                                handleSeekMs(cue.startMs);
-                                if (videoRef.current && videoUrl) {
-                                  void videoRef.current.play().catch(() => {});
-                                }
+                                handlePlaySingleCue(cue);
                               }}
-                              className="h-6 w-6 rounded-full bg-surface-container text-on-surface-variant hover:text-primary inline-flex items-center justify-center cursor-pointer"
+                              className={`h-6 w-6 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                segmentPlayCueId === cue.id && playing
+                                  ? 'bg-primary text-primary-foreground'
+                                  : 'bg-surface-container text-on-surface-variant hover:text-primary'
+                              }`}
                             >
-                              <Volume2 className="h-3 w-3" />
+                              {segmentPlayCueId === cue.id && playing ? (
+                                <Square className="h-2.5 w-2.5 fill-current" />
+                              ) : (
+                                <Volume2 className="h-3 w-3" />
+                              )}
                             </button>
                           </div>
                         </div>
@@ -1711,10 +2157,12 @@ export function StudioNleWorkspace({
                             e.currentTarget.style.height = 'auto';
                             e.currentTarget.style.height = `${Math.max(28, e.currentTarget.scrollHeight)}px`;
                           }}
-                          className={`w-full resize-none overflow-hidden rounded-lg px-2 py-1 text-[13px] leading-snug text-on-surface placeholder:text-on-surface-variant/50 transition-colors focus:outline-none ${
-                            isSelected
-                              ? 'bg-surface-lowest border border-outline-variant focus:border-primary/70'
-                              : 'bg-transparent border border-transparent hover:bg-surface-lowest/60 focus:bg-surface-lowest focus:border-primary/70'
+                          className={`w-full resize-none overflow-hidden rounded-lg px-2 py-1 text-[13px] leading-snug placeholder:text-on-surface-variant/50 transition-colors focus:outline-none ${
+                            isDisabled
+                              ? 'line-through text-on-surface-variant/75 bg-transparent border border-transparent'
+                              : isSelected
+                                ? 'text-on-surface bg-surface-lowest border border-outline-variant focus:border-primary/70'
+                                : 'text-on-surface bg-transparent border border-transparent hover:bg-surface-lowest/60 focus:bg-surface-lowest focus:border-primary/70'
                           }`}
                         />
 
@@ -1857,15 +2305,44 @@ export function StudioNleWorkspace({
               ref={stageRef}
               className={`relative flex select-none items-center justify-center overflow-hidden rounded-lg bg-black ${STAGE_ASPECT_CLASS[videoEdit.aspectRatio]}`}
             >
-              {activeVideoFile && videoUrl ? (
-                <video
-                  ref={(el) => {
-                    videoRef.current = el;
-                    setVideoElement(el);
+              {/* Optional CapCut-style Blurred Video Background Fill */}
+              {useBlurredBgPreview ? (
+                <canvas
+                  ref={bgBlurCanvasRef}
+                  width={180}
+                  height={180}
+                  aria-hidden="true"
+                  style={{
+                    filter:
+                      videoCssFilter !== 'none'
+                        ? `${videoCssFilter} blur(22px) brightness(0.75)`
+                        : 'blur(22px) brightness(0.75)',
                   }}
-                  src={videoUrl}
-                  className="h-full w-full object-contain"
-                  playsInline
+                  className="pointer-events-none absolute inset-0 z-0 h-full w-full scale-110 object-cover"
+                />
+              ) : null}
+
+              {activeVideoFile && videoUrl ? (
+                <div
+                  style={{
+                    aspectRatio: `${videoMeta.width} / ${videoMeta.height}`,
+                  }}
+                  className="relative z-[1] max-h-full max-w-full overflow-hidden flex items-center justify-center"
+                >
+                  <video
+                    ref={(el) => {
+                      videoRef.current = el;
+                      setVideoElement(el);
+                    }}
+                    src={videoUrl}
+                    style={{
+                      filter:
+                        videoCssFilter === 'none' ? undefined : videoCssFilter,
+                      transform: videoTransform,
+                      transformOrigin: 'center center',
+                    }}
+                    className="h-full w-full object-contain"
+                    playsInline
                   onLoadedMetadata={(e) => {
                     const el = e.currentTarget;
                     setVideoMeta({
@@ -1912,6 +2389,7 @@ export function StudioNleWorkspace({
                   }}
                   onPause={() => {
                     setPlaying(false);
+                    clearSegmentPlay();
                     dubAudioRef.current?.pause();
                   }}
                   onEnded={() => {
@@ -1925,6 +2403,7 @@ export function StudioNleWorkspace({
                     );
                   }}
                 />
+                </div>
               ) : (
                 <button
                   type="button"
@@ -2027,6 +2506,35 @@ export function StudioNleWorkspace({
                     </>
                   ) : null}
                 </div>
+              ) : null}
+
+              {/* Live Fade-in / Fade-out preview overlay */}
+              {stageFadeOverlayOpacity > 0.005 ? (
+                <div
+                  aria-hidden="true"
+                  style={{ opacity: stageFadeOverlayOpacity }}
+                  className="pointer-events-none absolute inset-0 z-[25] bg-black"
+                />
+              ) : null}
+
+              {/* CapCut-style Magnetic Center Alignment Guides (shown only while snapped during drag) */}
+              {!theaterMode && snapGuides.vertical ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 z-30 w-0 border-l border-dashed border-sky-accent/85"
+                />
+              ) : null}
+              {!theaterMode && snapGuides.horizontal ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 z-30 h-0 border-t border-dashed border-sky-accent/85"
+                />
+              ) : null}
+              {!theaterMode && snapGuides.vertical && snapGuides.horizontal ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 h-1.5 w-1.5 rounded-full bg-sky-accent/90"
+                />
               ) : null}
 
               {/* Draggable Logo Watermark */}
@@ -2175,18 +2683,19 @@ export function StudioNleWorkspace({
 
         {/* RIGHT COLUMN (Inspector) */}
         <aside className="lg:w-[290px] xl:w-[310px] shrink-0 lg:ml-2.5 min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2.5 flex flex-col gap-2">
-          {/* 4-Tab Header */}
+          {/* 5-Tab Header */}
           <div
             role="tablist"
             aria-label="Công cụ chuyên sâu"
-            className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-surface-container"
+            className="grid grid-cols-5 gap-0.5 p-1 rounded-xl bg-surface-container"
           >
             {(
               [
                 ['preset', 'Preset', Sparkles],
                 ['blur', 'Che sub', Blend],
                 ['style', 'Kiểu chữ', Type],
-                ['voice', 'Lồng tiếng', Mic],
+                ['effects', 'Hiệu ứng', Palette],
+                ['voice', 'Giọng', Mic],
               ] as Array<[InspectorTab, string, typeof Sparkles]>
             ).map(([key, label, Icon]) => {
               const active = inspectorTab === key;
@@ -2197,54 +2706,31 @@ export function StudioNleWorkspace({
                   type="button"
                   aria-selected={active}
                   onClick={() => setInspectorTab(key)}
-                  className={`flex flex-col items-center gap-1 py-1.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+                  className={`flex flex-col items-center gap-1 py-1.5 px-0.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
                     active
                       ? 'bg-surface-highest text-primary'
                       : 'text-on-surface-variant hover:text-on-surface'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{label}</span>
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate max-w-full">{label}</span>
                 </button>
               );
             })}
           </div>
 
-          {/* Undo/Redo mini bar */}
-          <div className="flex items-center justify-between text-[11px] text-on-surface-variant px-0.5">
-            <span className="font-mono">Ctrl+Z / Ctrl+Y</span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="Hoàn tác style"
-                onClick={() => {
-                  useEditorStyleStore.temporal.getState().undo();
-                  useEditorStyleStore.getState().markDirty();
-                }}
-                className="h-6 w-6 rounded hover:bg-surface-high inline-flex items-center justify-center cursor-pointer"
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Làm lại style"
-                onClick={() => {
-                  useEditorStyleStore.temporal.getState().redo();
-                  useEditorStyleStore.getState().markDirty();
-                }}
-                className="h-6 w-6 rounded hover:bg-surface-high inline-flex items-center justify-center cursor-pointer"
-              >
-                <Redo2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Khôi phục style mặc định"
-                onClick={resetStyle}
-                className="h-6 w-6 rounded hover:bg-surface-high inline-flex items-center justify-center cursor-pointer"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          {/* Reset style quick action (Undo/Redo moved to Timeline toolbar for full-studio coverage) */}
+          <div className="flex items-center justify-end px-0.5">
+            <button
+              type="button"
+              aria-label="Khôi phục style mặc định"
+              title="Đặt lại kiểu chữ & hiệu ứng mặc định"
+              onClick={resetStyle}
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-high transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Đặt lại mặc định
+            </button>
           </div>
 
           {/* Inspector Content */}
@@ -2613,6 +3099,235 @@ export function StudioNleWorkspace({
                       </label>
                     ) : null}
                   </div>
+                </div>
+              </div>
+            ) : null}
+
+            {inspectorTab === 'effects' ? (
+              <div className="space-y-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-heading text-sm font-bold text-on-surface inline-flex items-center gap-1.5">
+                    <Palette className="h-3.5 w-3.5 text-primary" />
+                    Hiệu ứng &amp; Bộ lọc màu
+                  </h3>
+                  {(videoEdit.backgroundMode === 'blur' ||
+                    videoEdit.flipHorizontal ||
+                    (videoEdit.zoom ?? 1) > 1.005 ||
+                    videoEdit.fadeInOut ||
+                    videoCssFilter !== 'none') ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateVideoEdit({
+                          backgroundMode: 'black',
+                          flipHorizontal: false,
+                          zoom: 1,
+                          colorPreset: 'original',
+                          brightness: 1,
+                          contrast: 1,
+                          saturation: 1,
+                          fadeInOut: false,
+                        })
+                      }
+                      className="text-[10px] text-primary hover:underline cursor-pointer"
+                    >
+                      Đặt lại
+                    </button>
+                  ) : null}
+                </div>
+
+                {/* Background fill for 9:16 / 1:1 / 16:9 */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-on-surface-variant">Nền viền khung</span>
+                    {videoEdit.aspectRatio === 'original' ? (
+                      <span className="text-[9px] text-on-surface-variant/70">
+                        Đổi tỷ lệ 9:16 / 1:1 để thấy rõ
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['black', 'Nền đen'],
+                        ['blur', 'Nền mờ (CapCut)'],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => updateVideoEdit({ backgroundMode: mode })}
+                        className={`rounded-full py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          (videoEdit.backgroundMode ?? 'black') === mode
+                            ? 'bg-primary text-primary-foreground'
+                            : 'bg-surface-high text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Flip Horizontal + Fade-in/out */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateVideoEdit({
+                        flipHorizontal: !videoEdit.flipHorizontal,
+                      })
+                    }
+                    className={`inline-flex items-center justify-center gap-1 rounded-full py-1.5 px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      videoEdit.flipHorizontal
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-surface-high text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="h-3.5 w-3.5 shrink-0" />
+                    Lật ngang
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateVideoEdit({ fadeInOut: !videoEdit.fadeInOut })
+                    }
+                    className={`inline-flex items-center justify-center gap-1 rounded-full py-1.5 px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      videoEdit.fadeInOut
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-surface-high text-on-surface-variant hover:text-on-surface'
+                    }`}
+                    title="Hiệu ứng hiện dần / mờ dần 0.5 giây ở đầu và cuối video"
+                  >
+                    Fade đầu/cuối
+                  </button>
+                </div>
+
+                {/* Light Zoom */}
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-on-surface-variant">
+                    <span>Zoom khung hình</span>
+                    <span className="font-mono text-primary tabular-nums">
+                      {Math.round(videoZoom * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={1.25}
+                    step={0.01}
+                    value={videoZoom}
+                    onChange={(e) =>
+                      updateVideoEdit({ zoom: Number(e.target.value) })
+                    }
+                    className="w-full accent-primary"
+                  />
+                </label>
+
+                {/* 1-Click Color Presets */}
+                <div className="pt-2 border-t border-outline-variant/60 space-y-1.5">
+                  <span className="block text-[11px] font-semibold text-on-surface">
+                    Bộ lọc màu nhanh
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {VIDEO_COLOR_PRESETS.map((preset) => {
+                      const active =
+                        (videoEdit.colorPreset ?? 'original') === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            updateVideoEdit({
+                              colorPreset: preset.id,
+                              brightness: preset.brightness,
+                              contrast: preset.contrast,
+                              saturation: preset.saturation,
+                            })
+                          }
+                          className={`rounded-lg py-1.5 px-1.5 text-[10px] font-semibold transition-colors cursor-pointer truncate ${
+                            active
+                              ? 'bg-primary text-primary-foreground'
+                              : 'bg-surface-high text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3 Basic Color Sliders */}
+                <div className="space-y-2.5 pt-1">
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-on-surface-variant">
+                      <span>Độ sáng</span>
+                      <span className="font-mono text-primary tabular-nums">
+                        {Math.round((videoEdit.brightness ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.7}
+                      max={1.3}
+                      step={0.02}
+                      value={videoEdit.brightness ?? 1}
+                      onChange={(e) =>
+                        updateVideoEdit({
+                          colorPreset: undefined,
+                          brightness: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-primary"
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-on-surface-variant">
+                      <span>Tương phản</span>
+                      <span className="font-mono text-primary tabular-nums">
+                        {Math.round((videoEdit.contrast ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.7}
+                      max={1.4}
+                      step={0.02}
+                      value={videoEdit.contrast ?? 1}
+                      onChange={(e) =>
+                        updateVideoEdit({
+                          colorPreset: undefined,
+                          contrast: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-primary"
+                    />
+                  </label>
+
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-on-surface-variant">
+                      <span>Bão hòa màu</span>
+                      <span className="font-mono text-primary tabular-nums">
+                        {Math.round((videoEdit.saturation ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.6}
+                      step={0.02}
+                      value={videoEdit.saturation ?? 1}
+                      onChange={(e) =>
+                        updateVideoEdit({
+                          colorPreset: undefined,
+                          saturation: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-primary"
+                    />
+                  </label>
                 </div>
               </div>
             ) : null}
@@ -3231,9 +3946,33 @@ export function StudioNleWorkspace({
         dubbingPlan={dubPlan}
         staleDubbingCueIds={staleDubbingCueIds}
         onSeekMs={handleSeekMs}
-        onSelectCue={(id) => setSelectedCueId(id)}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        undoLabel={undoLabel}
+        redoLabel={redoLabel}
+        onUndo={handleStudioUndo}
+        onRedo={handleStudioRedo}
+        onSelectCue={(id) => {
+          setSelectedCueId(id);
+          if (leftTab !== 'script') {
+            setLeftTab('script');
+          }
+          if (!filteredCues.some((c) => c.id === id)) {
+            if (qaFilter !== 'all') setQaFilter('all');
+            if (searchQuery) setSearchQuery('');
+          }
+          setTimelineScrollReq((prev) => ({
+            cueId: id,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+        }}
         onUpdateCueTiming={(cueId, startMs, endMs) => {
-          onReplaceCues(updateCueTiming(cues, cueId, startMs, endMs), [cueId]);
+          onReplaceCues(
+            updateCueTiming(cues, cueId, startMs, endMs),
+            [cueId],
+            false,
+            `Kéo mốc thời gian #${cueId}`,
+          );
         }}
         onSplitCue={(cueId, splitMs) => {
           const next = splitCueAtTime(cues, cueId, splitMs);
@@ -3241,6 +3980,7 @@ export function StudioNleWorkspace({
             next,
             next.map((c) => c.id),
             true,
+            `Tách phụ đề #${cueId}`,
           );
         }}
         onMergeCue={(cueId) => {
@@ -3249,6 +3989,7 @@ export function StudioNleWorkspace({
             next,
             next.map((c) => c.id),
             true,
+            `Gộp phụ đề #${cueId}`,
           );
         }}
         onAddCue={() => {
@@ -3257,6 +3998,7 @@ export function StudioNleWorkspace({
             next,
             next.map((c) => c.id),
             true,
+            'Thêm dòng phụ đề',
           );
           onNotify('Đã thêm một dòng phụ đề mới.');
         }}
@@ -3269,6 +4011,8 @@ export function StudioNleWorkspace({
           onReplaceCues(
             fixed,
             fixed.map((c) => c.id),
+            false,
+            'Sửa chồng mốc thời gian',
           );
           onNotify(`Đã sửa ${fixedCount} đoạn chồng mốc. Nhớ bấm "Lưu" để ghi vào server.`);
         }}
@@ -3286,6 +4030,7 @@ export function StudioNleWorkspace({
         duckedIntervals={duckedIntervals}
         videoWidth={videoMeta.width}
         videoHeight={videoMeta.height}
+        videoDurationMs={videoMeta.durationMs}
         projectTitle={project.title}
         cues={cues}
         style={style}
@@ -3308,6 +4053,7 @@ export function StudioNleWorkspace({
             extractedCues,
             extractedCues.map((c) => c.id),
             true,
+            'Nhận diện phụ đề OCR',
           );
         }}
       />

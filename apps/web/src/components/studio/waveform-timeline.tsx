@@ -6,8 +6,10 @@ import {
   Merge,
   Mic,
   Plus,
+  Redo2,
   Scissors,
   Sparkles,
+  Undo2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -34,10 +36,19 @@ interface WaveformTimelineProps {
   onMergeCue: (cueId: number) => void;
   onAddCue?: () => void;
   onFixOverlaps?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 const REGION_DEFAULT_COLOR = 'rgba(51, 53, 57, 0.55)';
 const REGION_ACTIVE_COLOR = 'rgba(163, 230, 53, 0.34)';
+const REGION_DISABLED_COLOR = 'rgba(24, 26, 30, 0.48)';
+const MIN_TIMELINE_ZOOM = 10;
+const MAX_TIMELINE_ZOOM = 300;
 
 const SHADOW_BASE_CSS = `
   .wrapper {
@@ -105,7 +116,14 @@ export function WaveformTimeline({
   onMergeCue,
   onAddCue,
   onFixOverlaps,
+  canUndo = false,
+  canRedo = false,
+  undoLabel,
+  redoLabel,
+  onUndo,
+  onRedo,
 }: WaveformTimelineProps) {
+  const timelineSectionRef = useRef<HTMLElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dubScrollRef = useRef<HTMLDivElement | null>(null);
   const shadowStyleRef = useRef<HTMLStyleElement | null>(null);
@@ -114,6 +132,12 @@ export function WaveformTimeline({
   const regionsRef = useRef<ReturnType<typeof RegionsPlugin.create> | null>(null);
   const [zoom, setZoom] = useState(50);
   const [ready, setReady] = useState(false);
+  const zoomRef = useRef(50);
+  const readyRef = useRef(false);
+  const pendingZoomAnchorRef = useRef<{
+    anchorRatio: number;
+    pointerOffsetX: number;
+  } | null>(null);
   const [trackWidthPx, setTrackWidthPx] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
 
@@ -268,10 +292,97 @@ export function WaveformTimeline({
   }, [hasDubbingTrack]);
 
   useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
+  useEffect(() => {
+    readyRef.current = ready;
+  }, [ready]);
+
+  useEffect(() => {
     if (ready && wsRef.current) {
-      wsRef.current.zoom(zoom);
+      const ws = wsRef.current;
+      const anchor = pendingZoomAnchorRef.current;
+      pendingZoomAnchorRef.current = null;
+      ws.zoom(zoom);
+      if (anchor) {
+        window.requestAnimationFrame(() => {
+          const w = ws.getWrapper();
+          if (!w) return;
+          const nextScroll = Math.max(
+            0,
+            anchor.anchorRatio * w.scrollWidth - anchor.pointerOffsetX,
+          );
+          ws.setScroll(nextScroll);
+          setTrackWidthPx(w.scrollWidth);
+          if (dubScrollRef.current) {
+            dubScrollRef.current.scrollLeft = nextScroll;
+          }
+        });
+      }
     }
   }, [zoom, ready]);
+
+  // Ctrl + mouse wheel zooms timeline smoothly around pointer; plain wheel pans horizontally
+  useEffect(() => {
+    const section = timelineSectionRef.current;
+    if (!section) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      const ws = wsRef.current;
+      if (!ws || !readyRef.current) return;
+
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (e.deltaY === 0) return;
+
+        const direction = e.deltaY < 0 ? 1 : -1;
+        const current = zoomRef.current;
+        const rawNext = direction > 0 ? current * 1.18 : current / 1.18;
+        let nextZoom = Math.min(
+          MAX_TIMELINE_ZOOM,
+          Math.max(MIN_TIMELINE_ZOOM, Math.round(rawNext)),
+        );
+        if (nextZoom === current) {
+          nextZoom = Math.min(
+            MAX_TIMELINE_ZOOM,
+            Math.max(MIN_TIMELINE_ZOOM, current + direction * 2),
+          );
+        }
+        if (nextZoom === current) return;
+
+        const tracksEl = containerRef.current;
+        const wrapper = ws.getWrapper();
+        if (tracksEl && wrapper && wrapper.scrollWidth > 0) {
+          const rect = tracksEl.getBoundingClientRect();
+          const pointerOffsetX = Math.min(
+            rect.width,
+            Math.max(0, e.clientX - rect.left),
+          );
+          const anchorRatio =
+            (ws.getScroll() + pointerOffsetX) / wrapper.scrollWidth;
+          pendingZoomAnchorRef.current = { anchorRatio, pointerOffsetX };
+        }
+
+        zoomRef.current = nextZoom;
+        setZoom(nextZoom);
+        return;
+      }
+
+      // Plain mouse wheel pans timeline left/right smoothly
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta === 0) return;
+      e.preventDefault();
+      const nextScroll = Math.max(0, ws.getScroll() + delta);
+      ws.setScroll(nextScroll);
+      if (dubScrollRef.current) {
+        dubScrollRef.current.scrollLeft = nextScroll;
+      }
+    };
+
+    section.addEventListener('wheel', handleWheel, { passive: false });
+    return () => section.removeEventListener('wheel', handleWheel);
+  }, []);
 
   useEffect(() => {
     const regions = regionsRef.current;
@@ -279,10 +390,13 @@ export function WaveformTimeline({
 
     regions.clearRegions();
     for (const cue of cues) {
+      const isDisabled = Boolean(cue.disabled);
       const isActive = cue.id === activeCueId;
       const preview = (cue.vi?.trim() || cue.zh.trim()).replace(/\s+/g, ' ');
       const label = document.createElement('span');
-      label.textContent = `#${cue.id} ${preview}`;
+      label.textContent = isDisabled
+        ? `#${cue.id} (Ẩn) ${preview}`
+        : `#${cue.id} ${preview}`;
       label.style.fontSize = '10px';
       label.style.lineHeight = '1.2';
       label.style.whiteSpace = 'nowrap';
@@ -292,14 +406,26 @@ export function WaveformTimeline({
       label.style.maxWidth = '100%';
       label.style.padding = '2px 4px';
       label.style.boxSizing = 'border-box';
-      label.style.color = isActive ? '#EDFFC2' : '#E2E2E8';
+      label.style.color = isDisabled
+        ? '#777A82'
+        : isActive
+          ? '#EDFFC2'
+          : '#E2E2E8';
+      if (isDisabled) {
+        label.style.textDecoration = 'line-through';
+        label.style.opacity = '0.6';
+      }
       label.style.pointerEvents = 'none';
 
       regions.addRegion({
         id: String(cue.id),
         start: cue.startMs / 1000,
         end: Math.max(cue.startMs / 1000 + 0.1, cue.endMs / 1000),
-        color: isActive ? REGION_ACTIVE_COLOR : REGION_DEFAULT_COLOR,
+        color: isDisabled
+          ? REGION_DISABLED_COLOR
+          : isActive
+            ? REGION_ACTIVE_COLOR
+            : REGION_DEFAULT_COLOR,
         content: label,
         drag: true,
         resize: true,
@@ -310,10 +436,50 @@ export function WaveformTimeline({
   const activeCue = cues.find((c) => c.id === activeCueId) ?? null;
 
   return (
-    <section className="shrink-0 bg-surface-low border-t border-outline-variant/70 px-2.5 py-1 space-y-1">
+    <section
+      ref={timelineSectionRef}
+      className="shrink-0 bg-surface-low border-t border-outline-variant/70 px-2.5 py-1 space-y-1"
+    >
       {/* Compact Timeline Toolbar */}
       <div className="flex items-center justify-between gap-2 min-h-[26px]">
         <div className="flex items-center gap-1 overflow-x-auto">
+          {onUndo && onRedo ? (
+            <>
+              <button
+                type="button"
+                disabled={!canUndo}
+                aria-label="Hoàn tác (Ctrl+Z)"
+                title={
+                  canUndo && undoLabel
+                    ? `Hoàn tác: ${undoLabel} (Ctrl+Z)`
+                    : 'Hoàn tác (Ctrl+Z)'
+                }
+                onClick={onUndo}
+                className="shrink-0 h-6 w-6 rounded-full bg-surface-high text-on-surface hover:bg-surface-highest hover:text-primary disabled:opacity-35 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Undo2 className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                aria-label="Làm lại (Ctrl+Y)"
+                title={
+                  canRedo && redoLabel
+                    ? `Làm lại: ${redoLabel} (Ctrl+Y)`
+                    : 'Làm lại (Ctrl+Y)'
+                }
+                onClick={onRedo}
+                className="shrink-0 h-6 w-6 rounded-full bg-surface-high text-on-surface hover:bg-surface-highest hover:text-primary disabled:opacity-35 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Redo2 className="h-3 w-3" />
+              </button>
+              <span
+                aria-hidden="true"
+                className="mx-0.5 h-3.5 w-px bg-outline-variant/70 shrink-0"
+              />
+            </>
+          ) : null}
+
           <button
             type="button"
             disabled={activeCueId === null}
@@ -376,22 +542,32 @@ export function WaveformTimeline({
             </span>
           ) : null}
 
-          <div className="flex items-center gap-1 text-on-surface-variant">
+          <div
+            className="flex items-center gap-1 text-on-surface-variant"
+            title="Giữ Ctrl + lăn chuột trên timeline để kéo dài / thu ngắn (lăn chuột thường để trượt ngang)"
+          >
+            <span className="hidden md:inline text-[10px] text-on-surface-variant/70 mr-1">
+              Ctrl + lăn
+            </span>
             <button
               type="button"
               aria-label="Thu nhỏ timeline"
-              onClick={() => setZoom((z) => Math.max(20, z - 20))}
+              onClick={() =>
+                setZoom((z) => Math.max(MIN_TIMELINE_ZOOM, z - 20))
+              }
               className="h-6 w-6 rounded-full hover:bg-surface-high inline-flex items-center justify-center cursor-pointer"
             >
               <ZoomOut className="h-3 w-3" />
             </button>
-            <span className="w-11 text-center font-mono text-[11px] tabular-nums">
+            <span className="w-12 text-center font-mono text-[11px] tabular-nums">
               {zoom}px/s
             </span>
             <button
               type="button"
               aria-label="Phóng to timeline"
-              onClick={() => setZoom((z) => Math.min(200, z + 20))}
+              onClick={() =>
+                setZoom((z) => Math.min(MAX_TIMELINE_ZOOM, z + 20))
+              }
               className="h-6 w-6 rounded-full hover:bg-surface-high inline-flex items-center justify-center cursor-pointer"
             >
               <ZoomIn className="h-3 w-3" />

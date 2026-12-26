@@ -35,6 +35,31 @@ export interface BlurBoxConfig {
 }
 
 export type AspectRatioPreset = 'original' | '16:9' | '9:16' | '1:1';
+export type VideoBackgroundMode = 'black' | 'blur';
+export type VideoColorPresetId =
+  | 'original'
+  | 'vivid'
+  | 'cinematic'
+  | 'douyin'
+  | 'soft'
+  | 'bw';
+
+export interface VideoColorPreset {
+  id: VideoColorPresetId;
+  label: string;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+}
+
+export const VIDEO_COLOR_PRESETS: VideoColorPreset[] = [
+  { id: 'original', label: 'Gốc', brightness: 1, contrast: 1, saturation: 1 },
+  { id: 'vivid', label: 'Tươi sáng', brightness: 1.06, contrast: 1.08, saturation: 1.25 },
+  { id: 'cinematic', label: 'Điện ảnh', brightness: 0.95, contrast: 1.18, saturation: 0.85 },
+  { id: 'douyin', label: 'Sắc nét', brightness: 1.04, contrast: 1.22, saturation: 1.18 },
+  { id: 'soft', label: 'Nhẹ nhàng', brightness: 1.08, contrast: 0.94, saturation: 0.92 },
+  { id: 'bw', label: 'Đen trắng', brightness: 1.02, contrast: 1.18, saturation: 0 },
+];
 
 export interface VideoEditConfig {
   aspectRatio: AspectRatioPreset;
@@ -42,6 +67,28 @@ export interface VideoEditConfig {
   trimEndMs: number | null;
   volume: number;
   muted: boolean;
+  backgroundMode?: VideoBackgroundMode;
+  flipHorizontal?: boolean;
+  zoom?: number;
+  colorPreset?: VideoColorPresetId;
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  fadeInOut?: boolean;
+}
+
+export function buildVideoCssFilter(videoEdit: VideoEditConfig): string {
+  const b = clamp(videoEdit.brightness ?? 1, 0.6, 1.5);
+  const c = clamp(videoEdit.contrast ?? 1, 0.6, 1.6);
+  const s = clamp(videoEdit.saturation ?? 1, 0, 2);
+  if (
+    Math.abs(b - 1) < 0.005 &&
+    Math.abs(c - 1) < 0.005 &&
+    Math.abs(s - 1) < 0.005
+  ) {
+    return 'none';
+  }
+  return `brightness(${b.toFixed(2)}) contrast(${c.toFixed(2)}) saturate(${s.toFixed(2)})`;
 }
 
 export interface OverlayConfig {
@@ -164,6 +211,14 @@ export const DEFAULT_VIDEO_EDIT: VideoEditConfig = {
   trimEndMs: null,
   volume: 1,
   muted: false,
+  backgroundMode: 'black',
+  flipHorizontal: false,
+  zoom: 1,
+  colorPreset: 'original',
+  brightness: 1,
+  contrast: 1,
+  saturation: 1,
+  fadeInOut: false,
 };
 
 export const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
@@ -769,6 +824,7 @@ export function generateStyledAss(
   const primaryAss = hexToAssColor(style.color, 1);
 
   for (const cue of cues) {
+    if (cue.disabled) continue;
     if (trimEnd !== null && cue.startMs >= trimEnd) continue;
     if (cue.endMs <= trimStart) continue;
 
@@ -910,6 +966,7 @@ export function buildFfmpegBurnInArgs(params: {
   duckedIntervals?: FfmpegDuckedInterval[];
   videoWidth: number;
   videoHeight: number;
+  videoDurationMs?: number;
   fontsDir?: string;
 }): string[] {
   const {
@@ -925,6 +982,7 @@ export function buildFfmpegBurnInArgs(params: {
     duckedIntervals,
     videoWidth,
     videoHeight,
+    videoDurationMs,
     fontsDir,
   } = params;
 
@@ -964,11 +1022,50 @@ export function buildFfmpegBurnInArgs(params: {
   const filterParts: string[] = [];
   let currentLabel = '0:v';
 
-  // Step 1: Aspect Ratio framing (fit + black pad)
-  if (videoEdit.aspectRatio !== 'original') {
-    filterParts.push(
-      `[${currentLabel}]scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black[framed]`,
+  // Step 0: Light Creator Video Polish (Flip, Zoom, Basic Color Filter)
+  const preFilters: string[] = [];
+  if (videoEdit.flipHorizontal) {
+    preFilters.push('hflip');
+  }
+  const zoom = clamp(videoEdit.zoom ?? 1, 1, 1.35);
+  if (zoom > 1.005) {
+    const z = zoom.toFixed(3);
+    preFilters.push(
+      `crop=iw/${z}:ih/${z}:(iw-iw/${z})/2:(ih-ih/${z})/2`,
     );
+  }
+  const brightness = clamp(videoEdit.brightness ?? 1, 0.6, 1.5);
+  const contrast = clamp(videoEdit.contrast ?? 1, 0.6, 1.6);
+  const saturation = clamp(videoEdit.saturation ?? 1, 0, 2);
+  if (
+    Math.abs(brightness - 1) >= 0.005 ||
+    Math.abs(contrast - 1) >= 0.005 ||
+    Math.abs(saturation - 1) >= 0.005
+  ) {
+    const ffBright = clamp((brightness - 1) * 0.5, -0.4, 0.4).toFixed(3);
+    preFilters.push(
+      `eq=brightness=${ffBright}:contrast=${contrast.toFixed(2)}:saturation=${saturation.toFixed(2)}`,
+    );
+  }
+  if (preFilters.length > 0) {
+    filterParts.push(`[${currentLabel}]${preFilters.join(',')}[polished]`);
+    currentLabel = 'polished';
+  }
+
+  // Step 1: Aspect Ratio framing (black pad OR CapCut-style blurred video background)
+  if (videoEdit.aspectRatio !== 'original') {
+    if (videoEdit.backgroundMode === 'blur') {
+      filterParts.push(
+        `[${currentLabel}]split=2[bg_src][fg_src]`,
+        `[bg_src]scale=${outW}:${outH}:force_original_aspect_ratio=increase,crop=${outW}:${outH},boxblur=20:2,eq=brightness=-0.08[bg_blur]`,
+        `[fg_src]scale=${outW}:${outH}:force_original_aspect_ratio=decrease[fg_fit]`,
+        `[bg_blur][fg_fit]overlay=(W-w)/2:(H-h)/2[framed]`,
+      );
+    } else {
+      filterParts.push(
+        `[${currentLabel}]scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black[framed]`,
+      );
+    }
     currentLabel = 'framed';
   }
 
@@ -1009,11 +1106,27 @@ export function buildFfmpegBurnInArgs(params: {
     currentLabel = 'withlogo';
   }
 
-  // Step 4: Burn-in styled .ass subtitles (includes pinned title)
+  // Step 4: Burn-in styled .ass subtitles (includes pinned title) + optional Fade-in/out
   const subtitlesFilter = fontsDir
     ? `subtitles=${assName}:fontsdir=${fontsDir}`
     : `subtitles=${assName}`;
-  filterParts.push(`[${currentLabel}]${subtitlesFilter}[vout]`);
+  if (videoEdit.fadeInOut) {
+    const startSec = Math.max(0, videoEdit.trimStartMs / 1000);
+    const endSec =
+      videoEdit.trimEndMs !== null && videoEdit.trimEndMs > videoEdit.trimStartMs
+        ? videoEdit.trimEndMs / 1000
+        : videoDurationMs && videoDurationMs > 0
+          ? videoDurationMs / 1000
+          : null;
+    const clipSec = endSec !== null ? Math.max(0, endSec - startSec) : null;
+    const fadeChain =
+      clipSec !== null && clipSec > 1.1
+        ? `${subtitlesFilter},fade=t=in:st=0:d=0.5,fade=t=out:st=${(clipSec - 0.5).toFixed(2)}:d=0.5`
+        : `${subtitlesFilter},fade=t=in:st=0:d=0.5`;
+    filterParts.push(`[${currentLabel}]${fadeChain}[vout]`);
+  } else {
+    filterParts.push(`[${currentLabel}]${subtitlesFilter}[vout]`);
+  }
 
   // Step 5: Audio mixing (optional AI dubbing + ducking/mix/replace)
   if (useDubbing && dubbingConfig) {

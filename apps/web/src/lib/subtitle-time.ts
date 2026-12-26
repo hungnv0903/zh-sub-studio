@@ -15,6 +15,7 @@ export function findActiveCue(
   currentMs: number,
 ): SubtitleCue | undefined {
   for (const cue of cues) {
+    if (cue.disabled) continue;
     if (currentMs >= cue.startMs && currentMs <= cue.endMs) {
       return cue;
     }

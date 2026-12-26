@@ -1,8 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { FFmpeg } from '@ffmpeg/ffmpeg';
-import { fetchFile, toBlobURL } from '@ffmpeg/util';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -14,6 +12,7 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
+  Square,
   Zap,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -28,16 +27,13 @@ import {
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { apiClient } from '@/lib/api-client';
+import { useExportManagerStore } from '@/lib/export-manager';
 import {
   loadExportCacheForProject,
-  saveExportCacheForProject,
   type StoredExportCache,
 } from '@/lib/local-media-store';
 import {
   DUBBING_VOICE_PRESETS,
-  buildFfmpegAudioMuxArgs,
-  buildFfmpegBurnInArgs,
-  generateStyledAss,
   resolveOutputDimensions,
   type BlurBoxConfig,
   type DubbingConfig,
@@ -47,7 +43,6 @@ import {
   type VideoEditConfig,
 } from '@/lib/subtitle-style';
 import {
-  exportVideoWithWebCodecs,
   isWebCodecsSupported,
   resolveTargetBitrate,
 } from '@/lib/webcodecs-exporter';
@@ -70,6 +65,7 @@ interface VideoBurnInDialogProps {
   duckedIntervals?: FfmpegDuckedInterval[];
   videoWidth: number;
   videoHeight: number;
+  videoDurationMs?: number;
   projectTitle: string;
   cues: SubtitleCue[];
   style: SubtitleStyle;
@@ -105,64 +101,6 @@ function hashString64(input: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-const CORE_BASE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd';
-const DEFAULT_BUNDLED_FONT_URL = '/fonts/BeVietnamPro-Bold.ttf';
-const DEFAULT_BUNDLED_FONT_FAMILY = 'Be Vietnam Pro';
-
-/**
- * Reads the internal TTF/OTF Font Family Name (nameId = 1) so libass inside
- * ffmpeg.wasm matches the font loaded into /fonts without falling back silently.
- */
-function readTtfFamilyName(bytes: Uint8Array): string | null {
-  try {
-    if (bytes.byteLength < 12) return null;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const numTables = view.getUint16(4, false);
-    for (let i = 0; i < numTables; i++) {
-      const off = 12 + i * 16;
-      if (off + 16 > bytes.byteLength) return null;
-      const tag = String.fromCharCode(
-        bytes[off]!,
-        bytes[off + 1]!,
-        bytes[off + 2]!,
-        bytes[off + 3]!,
-      );
-      if (tag !== 'name') continue;
-
-      const tblOff = view.getUint32(off + 8, false);
-      if (tblOff + 6 > bytes.byteLength) return null;
-      const count = view.getUint16(tblOff + 2, false);
-      const strOff = tblOff + view.getUint16(tblOff + 4, false);
-
-      for (let j = 0; j < count; j++) {
-        const rOff = tblOff + 6 + j * 12;
-        if (rOff + 12 > bytes.byteLength) break;
-        const platform = view.getUint16(rOff, false);
-        const nameId = view.getUint16(rOff + 6, false);
-        if (nameId !== 1) continue;
-        const len = view.getUint16(rOff + 8, false);
-        const sOff = strOff + view.getUint16(rOff + 10, false);
-        if (sOff + len > bytes.byteLength) continue;
-        if (platform === 3) {
-          let text = '';
-          for (let k = 0; k + 1 < len; k += 2) {
-            text += String.fromCharCode(view.getUint16(sOff + k, false));
-          }
-          if (text.trim()) return text.trim();
-        } else if (platform === 1) {
-          const text = new TextDecoder('latin1').decode(
-            bytes.subarray(sOff, sOff + len),
-          );
-          if (text.trim()) return text.trim();
-        }
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 export function VideoBurnInDialog({
   open,
   onOpenChange,
@@ -174,6 +112,7 @@ export function VideoBurnInDialog({
   duckedIntervals,
   videoWidth,
   videoHeight,
+  videoDurationMs,
   projectTitle,
   cues,
   style,
@@ -185,7 +124,6 @@ export function VideoBurnInDialog({
   onYoutubeMetadataChange,
 }: VideoBurnInDialogProps) {
   const cacheProjectKey = projectId || projectTitle || 'default';
-  const ffmpegRef = useRef<FFmpeg | null>(null);
   const webCodecsOk = isWebCodecsSupported();
   const [activeTab, setActiveTab] = useState<'export' | 'youtube' | 'thumbnail'>('export');
   const [fontFile, setFontFile] = useState<File | null>(null);
@@ -193,12 +131,31 @@ export function VideoBurnInDialog({
     webCodecsOk ? 'hybrid' : 'ffmpeg',
   );
   const [quality, setQuality] = useState<'high' | 'balanced'>('high');
-  const [running, setRunning] = useState(false);
-  const [stage, setStage] = useState('');
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [cachedExport, setCachedExport] = useState<StoredExportCache | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
+
+  const activeJob = useExportManagerStore((s) => s.activeJob);
+  const lastExportError = useExportManagerStore((s) => s.lastError);
+  const completedSeq = useExportManagerStore(
+    (s) => s.completedSeqByProject[cacheProjectKey] ?? 0,
+  );
+  const startBackgroundExport = useExportManagerStore((s) => s.startExport);
+  const cancelBackgroundExport = useExportManagerStore((s) => s.cancelExport);
+  const dismissExportError = useExportManagerStore((s) => s.dismissError);
+
+  const isRunningThisProject = activeJob?.cacheProjectKey === cacheProjectKey;
+  const isRunningOtherProject = Boolean(
+    activeJob && activeJob.cacheProjectKey !== cacheProjectKey,
+  );
+  const running = isRunningThisProject;
+  const stage = isRunningThisProject ? activeJob.stage : '';
+  const progress = isRunningThisProject ? activeJob.progress : 0;
+  const error =
+    localError ||
+    (lastExportError?.cacheProjectKey === cacheProjectKey
+      ? lastExportError.message
+      : null);
 
   // YouTube SEO metadata state
   const outDims = resolveOutputDimensions(
@@ -347,7 +304,14 @@ export function VideoBurnInDialog({
         : null,
       dims: [videoWidth, videoHeight],
       title: projectTitle,
-      cues: cues.map((c) => [c.id, c.startMs, c.endMs, c.vi ?? '', c.zh]),
+      cues: cues.map((c) => [
+        c.id,
+        c.startMs,
+        c.endMs,
+        c.vi ?? '',
+        c.zh,
+        Boolean(c.disabled),
+      ]),
       style,
       blurBox,
       videoEdit,
@@ -377,28 +341,34 @@ export function VideoBurnInDialog({
     dubbingBlob,
   ]);
 
-  // Load persisted last export for this project from IndexedDB (survives closing modal & F5)
+  // Clear stale preview immediately when switching to a different project
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setCachedExport(null);
+      setLocalError(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [cacheProjectKey]);
+
+  // Load persisted last export for this project from IndexedDB (survives closing modal, background finish & F5)
   useEffect(() => {
     let cancelled = false;
-    const resetTimer = window.setTimeout(() => {
-      setCachedExport(null);
-      setStage('');
-      setProgress(0);
-      setError(null);
-    }, 0);
 
     void loadExportCacheForProject(cacheProjectKey).then((stored) => {
-      if (cancelled || !stored) return;
+      if (cancelled) return;
       setCachedExport(stored);
-      setEngine(stored.engine === 'hybrid' && !webCodecsOk ? 'ffmpeg' : stored.engine);
-      setQuality(stored.quality);
+      if (stored) {
+        setEngine(
+          stored.engine === 'hybrid' && !webCodecsOk ? 'ffmpeg' : stored.engine,
+        );
+        setQuality(stored.quality);
+      }
     });
 
     return () => {
       cancelled = true;
-      window.clearTimeout(resetTimer);
     };
-  }, [cacheProjectKey, webCodecsOk]);
+  }, [cacheProjectKey, webCodecsOk, completedSeq]);
 
   // Keep ObjectURL alive across modal close/reopen; revoke cleanly only when blob changes or unmounts
   useEffect(() => {
@@ -436,319 +406,52 @@ export function VideoBurnInDialog({
     Boolean(cachedExport?.isSample);
   const hasProjectChangesSinceExport = hasCachedExport && !isProjectUnchanged;
 
-  const commitExportBlob = async (blob: Blob, sample10s: boolean) => {
-    const record = await saveExportCacheForProject(cacheProjectKey, {
-      blob,
-      signature: currentProjectSignature,
-      isSample: sample10s,
-      engine,
-      quality,
-      filename: safeFilename,
-    });
-    setCachedExport(record);
-  };
-
   const targetMbps = (
     resolveTargetBitrate(outDims.width, outDims.height, 30, quality) / 1_000_000
   ).toFixed(1);
 
-  const ensureFfmpeg = async (onRatio?: (ratio: number) => void): Promise<FFmpeg> => {
-    if (!ffmpegRef.current) {
-      const instance = new FFmpeg();
-      instance.on('log', ({ message }) => {
-        if (
-          message.includes('libass') ||
-          message.includes('fontselect') ||
-          message.includes('subtitles')
-        ) {
-          console.info('[ffmpeg]', message);
-        }
-      });
-      if (onRatio) {
-        instance.on('progress', ({ progress: ratio }) => onRatio(ratio));
-      }
-      await instance.load({
-        coreURL: await toBlobURL(`${CORE_BASE_URL}/ffmpeg-core.js`, 'text/javascript'),
-        wasmURL: await toBlobURL(
-          `${CORE_BASE_URL}/ffmpeg-core.wasm`,
-          'application/wasm',
-        ),
-      });
-      ffmpegRef.current = instance;
-    }
-    return ffmpegRef.current;
-  };
-
   const handleClose = (next: boolean) => {
-    if (running) return;
     onOpenChange(next);
   };
 
-  const handleStartBurnIn = async (sample10s: boolean = false) => {
+  const handleStartBurnIn = (sample10s: boolean = false) => {
     if (!videoFile) {
-      setError('Vui lòng chọn file video cục bộ trước khi xuất MP4.');
+      setLocalError('Vui lòng chọn file video cục bộ trước khi xuất MP4.');
       return;
     }
 
-    const effectiveVideoEdit: VideoEditConfig = sample10s
-      ? {
-          ...videoEdit,
-          trimEndMs:
-            videoEdit.trimEndMs !== null
-              ? Math.min(videoEdit.trimEndMs, videoEdit.trimStartMs + 10_000)
-              : videoEdit.trimStartMs + 10_000,
-        }
-      : videoEdit;
-
-    setRunning(true);
-    setError(null);
-    setProgress(5);
-
-    if (engine === 'hybrid') {
-      try {
-        const videoOnlyBlob = await exportVideoWithWebCodecs({
-          videoFile,
-          logoFile,
-          cues,
-          style,
-          blurBox,
-          videoEdit: effectiveVideoEdit,
-          overlay,
-          quality,
-          onProgress: (pct, msg) => {
-            const skipMux = effectiveVideoEdit.muted && !includeDubbing;
-            const scaled = skipMux ? pct : Math.round(pct * 0.82);
-            setProgress(Math.max(5, scaled));
-            setStage(msg);
-          },
-        });
-
-        // Skip ffmpeg audio remux only when muted AND no AI dubbing track is enabled
-        if (effectiveVideoEdit.muted && !includeDubbing) {
-          await commitExportBlob(videoOnlyBlob, sample10s);
-          setProgress(100);
-          setStage(
-            sample10s
-              ? 'Hoàn tất bản thử 10s! Xem lại bên dưới.'
-              : 'Hoàn tất! Video đã sẵn sàng tải xuống.',
-          );
-          return;
-        }
-
-        setProgress(86);
-        setStage(
-          includeDubbing
-            ? 'Đang trộn giọng lồng tiếng AI (-c:v copy)...'
-            : 'Đang ghép âm thanh gốc siêu tốc (-c:v copy)...',
-        );
-
-        const ffmpeg = await ensureFfmpeg();
-        const inputExt = videoFile.name.split('.').pop()?.toLowerCase() || 'mp4';
-        const videoOnlyName = 'hybrid_video.mp4';
-        const origInputName = `hybrid_orig.${inputExt}`;
-        const dubInputName = 'hybrid_dub.wav';
-        const outputName = 'hybrid_out.mp4';
-
-        await ffmpeg.writeFile(videoOnlyName, await fetchFile(videoOnlyBlob));
-        await ffmpeg.writeFile(origInputName, await fetchFile(videoFile));
-        if (includeDubbing && dubbingBlob) {
-          await ffmpeg.writeFile(dubInputName, await fetchFile(dubbingBlob));
-        }
-
-        const muxArgs = buildFfmpegAudioMuxArgs({
-          videoOnlyName,
-          originalInputName: origInputName,
-          outputName,
-          videoEdit: effectiveVideoEdit,
-          dubbingName: includeDubbing ? dubInputName : undefined,
-          dubbingConfig: includeDubbing ? dubbingConfig : undefined,
-          duckedIntervals: includeDubbing ? duckedIntervals : undefined,
-        });
-
-        let exitCode = await ffmpeg.exec(muxArgs);
-
-        // Graceful fallback if sidechaincompress or original audio stream is missing
-        if (exitCode !== 0 && includeDubbing && dubbingConfig) {
-          const fallbackArgs = buildFfmpegAudioMuxArgs({
-            videoOnlyName,
-            originalInputName: origInputName,
-            outputName,
-            videoEdit: effectiveVideoEdit,
-            dubbingName: dubInputName,
-            dubbingConfig: {
-              ...dubbingConfig,
-              audioMode: dubbingConfig.audioMode === 'ducking' ? 'mix' : 'replace',
-            },
-          });
-          exitCode = await ffmpeg.exec(fallbackArgs);
-          if (exitCode !== 0) {
-            const replaceOnlyArgs = buildFfmpegAudioMuxArgs({
-              videoOnlyName,
-              originalInputName: origInputName,
-              outputName,
-              videoEdit: effectiveVideoEdit,
-              dubbingName: dubInputName,
-              dubbingConfig: { ...dubbingConfig, audioMode: 'replace' },
-            });
-            exitCode = await ffmpeg.exec(replaceOnlyArgs);
-          }
-        }
-        if (exitCode !== 0) {
-          throw new Error(`ffmpeg audio mux exited with code ${exitCode}`);
-        }
-
-        const data = await ffmpeg.readFile(outputName);
-        const bytes =
-          data instanceof Uint8Array
-            ? new Uint8Array(data)
-            : new TextEncoder().encode(data);
-        const finalBlob = new Blob([bytes.buffer], { type: 'video/mp4' });
-
-        await commitExportBlob(finalBlob, sample10s);
-        setProgress(100);
-        setStage('Hoàn tất! Video sắc nét đầy đủ hình + tiếng đã sẵn sàng.');
-      } catch (err: unknown) {
-        setError(
-          err instanceof Error
-            ? `Xuất Hybrid thất bại: ${err.message} — bạn có thể chuyển sang chế độ ffmpeg.wasm.`
-            : 'Xuất Hybrid thất bại.',
-        );
-        setStage('');
-      } finally {
-        setRunning(false);
-      }
-      return;
+    setLocalError(null);
+    if (lastExportError?.cacheProjectKey === cacheProjectKey) {
+      dismissExportError();
     }
 
-    setStage('Đang khởi tạo ffmpeg.wasm trên trình duyệt...');
+    const result = startBackgroundExport({
+      projectId,
+      cacheProjectKey,
+      projectTitle,
+      filename: safeFilename,
+      startSignature: currentProjectSignature,
+      engine,
+      quality,
+      isSample: sample10s,
+      videoFile,
+      logoFile,
+      fontFile,
+      dubbingBlob: dubbingBlob ?? null,
+      dubbingConfig,
+      duckedIntervals,
+      videoWidth,
+      videoHeight,
+      videoDurationMs,
+      cues,
+      style,
+      blurBox,
+      videoEdit,
+      overlay,
+    });
 
-    try {
-      const ffmpeg = await ensureFfmpeg((ratio) => {
-        const pct = Math.min(99, Math.max(10, Math.round(ratio * 100)));
-        setProgress(pct);
-        setStage(`Đang mã hóa video cục bộ (${pct}%)...`);
-      });
-
-      const inputExt = videoFile.name.split('.').pop()?.toLowerCase() || 'mp4';
-      const inputName = `input.${inputExt}`;
-      const assName = 'subtitles.ass';
-      const outputName = 'output.mp4';
-
-      setStage('Đang nạp video, logo & phụ đề vào bộ nhớ ảo...');
-      setProgress(10);
-
-      await ffmpeg.writeFile(inputName, await fetchFile(videoFile));
-
-      let logoName: string | undefined;
-      if (logoFile) {
-        const logoExt = logoFile.name.split('.').pop()?.toLowerCase() || 'png';
-        logoName = `logo.${logoExt}`;
-        await ffmpeg.writeFile(logoName, await fetchFile(logoFile));
-      }
-
-      const dubInputName = 'dubbing.wav';
-      if (includeDubbing && dubbingBlob) {
-        await ffmpeg.writeFile(dubInputName, await fetchFile(dubbingBlob));
-      }
-
-      // Always load a Vietnamese-capable .ttf into ffmpeg.wasm's virtual /fonts dir
-      // so libass renders Vietnamese glyphs instead of silently outputting blank text.
-      let fontsDir: string | undefined;
-      let fontFamilyOverride: string | undefined;
-      try {
-        await ffmpeg.createDir('/fonts');
-      } catch {
-        // Directory may already exist
-      }
-
-      if (fontFile) {
-        const fontBytes = await fetchFile(fontFile);
-        await ffmpeg.writeFile('/fonts/custom.ttf', fontBytes);
-        fontsDir = '/fonts';
-        fontFamilyOverride = readTtfFamilyName(fontBytes) ?? undefined;
-      } else {
-        const fontRes = await fetch(DEFAULT_BUNDLED_FONT_URL);
-        if (fontRes.ok) {
-          const fontBytes = new Uint8Array(await fontRes.arrayBuffer());
-          await ffmpeg.writeFile('/fonts/default.ttf', fontBytes);
-          fontsDir = '/fonts';
-          fontFamilyOverride =
-            readTtfFamilyName(fontBytes) ?? DEFAULT_BUNDLED_FONT_FAMILY;
-        }
-      }
-
-      const assContent = generateStyledAss(
-        cues,
-        style,
-        outDims.width,
-        outDims.height,
-        projectTitle,
-        {
-          trimStartMs: effectiveVideoEdit.trimStartMs,
-          trimEndMs: effectiveVideoEdit.trimEndMs,
-          overlay,
-          fontFamilyOverride,
-        },
-      );
-      await ffmpeg.writeFile(assName, new TextEncoder().encode(assContent));
-
-      const args = buildFfmpegBurnInArgs({
-        inputName,
-        outputName,
-        assName,
-        blurBox,
-        videoEdit: effectiveVideoEdit,
-        overlay,
-        logoName,
-        dubbingName: includeDubbing ? dubInputName : undefined,
-        dubbingConfig: includeDubbing ? dubbingConfig : undefined,
-        duckedIntervals: includeDubbing ? duckedIntervals : undefined,
-        videoWidth,
-        videoHeight,
-        fontsDir,
-      });
-
-      setStage('Đang xử lý khung hình, che sub & đóng cứng phụ đề...');
-      let exitCode = await ffmpeg.exec(args);
-      if (exitCode !== 0 && includeDubbing && dubbingConfig) {
-        const fallbackArgs = buildFfmpegBurnInArgs({
-          inputName,
-          outputName,
-          assName,
-          blurBox,
-          videoEdit: effectiveVideoEdit,
-          overlay,
-          logoName,
-          dubbingName: dubInputName,
-          dubbingConfig: { ...dubbingConfig, audioMode: 'replace' },
-          videoWidth,
-          videoHeight,
-          fontsDir,
-        });
-        exitCode = await ffmpeg.exec(fallbackArgs);
-      }
-      if (exitCode !== 0) {
-        throw new Error(`ffmpeg exited with code ${exitCode}`);
-      }
-
-      const data = await ffmpeg.readFile(outputName);
-      const bytes =
-        data instanceof Uint8Array
-          ? new Uint8Array(data)
-          : new TextEncoder().encode(data);
-      const blob = new Blob([bytes.buffer], { type: 'video/mp4' });
-      await commitExportBlob(blob, sample10s);
-      setProgress(100);
-      setStage('Hoàn tất! Video đã sẵn sàng tải xuống.');
-    } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? `Xuất video thất bại: ${err.message}`
-          : 'Xuất video thất bại trên trình duyệt.',
-      );
-      setStage('');
-    } finally {
-      setRunning(false);
+    if (!result.started && result.reason) {
+      setLocalError(result.reason);
     }
   };
 
@@ -851,7 +554,9 @@ export function VideoBurnInDialog({
             </div>
             <div>
               <strong className="text-on-surface">Phụ đề:</strong>{' '}
-              <span className="text-on-surface-variant">{cues.length} dòng</span> ·{' '}
+              <span className="text-on-surface-variant">
+                {cues.filter((c) => !c.disabled).length}/{cues.length} dòng
+              </span> ·{' '}
               <strong className="text-on-surface">Che sub:</strong>{' '}
               <span className="text-on-surface-variant">
                 {blurBox.enabled ? (blurBox.mode === 'solid' ? 'Hộp màu đặc' : 'Gaussian Blur') : 'Tắt'}
@@ -967,13 +672,28 @@ export function VideoBurnInDialog({
           )}
 
           {stage ? (
-            <div className="flex items-center gap-2.5 rounded-lg bg-surface-container px-3 py-2">
-              <span className="truncate text-[11px] text-on-surface-variant flex-1">
-                {stage}
-              </span>
-              <Progress value={progress} className="w-28 shrink-0" />
-              <span className="font-mono text-[11px] text-primary tabular-nums shrink-0">
-                {progress}%
+            <div className="rounded-xl border border-primary/35 bg-surface-container px-3 py-2.5 space-y-2">
+              <div className="flex items-center gap-2.5">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+                <span className="truncate text-[11px] font-medium text-on-surface flex-1">
+                  {stage}
+                </span>
+                <Progress value={progress} className="w-28 shrink-0" />
+                <span className="font-mono text-[11px] font-semibold text-primary tabular-nums shrink-0">
+                  {progress}%
+                </span>
+              </div>
+              <p className="text-[10px] text-on-surface-variant leading-relaxed">
+                Bạn có thể bấm <strong>Ẩn xuống nền</strong> hoặc dấu <strong>×</strong> để sửa tiếp hoặc mở dự án khác — bản xuất đang dùng snapshot cố định lúc bắt đầu nên không bị ảnh hưởng.
+              </p>
+            </div>
+          ) : null}
+
+          {isRunningOtherProject && activeJob ? (
+            <div className="flex items-start gap-2 rounded-xl border border-sky-accent/40 bg-sky-accent/10 px-3 py-2 text-[11px] text-sky-accent">
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0 mt-0.5" />
+              <span>
+                Đang xuất ngầm <strong>&ldquo;{activeJob.projectTitle}&rdquo;</strong> ({activeJob.progress}%). Hệ thống chỉ xuất 1 video MP4 cùng lúc để tránh đầy RAM — vui lòng chờ xong hoặc hủy trong Thư viện dự án.
               </span>
             </div>
           ) : null}
@@ -1043,68 +763,87 @@ export function VideoBurnInDialog({
         </div>
 
         <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none border-t border-outline-variant/60 bg-muted/40 px-5 py-3 gap-2 flex-wrap sm:flex-nowrap">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={running}
-            onClick={() => handleClose(false)}
-          >
-            Đóng
-          </Button>
-          {isUpToDateFullExport && outputUrl ? (
-            <Button render={<a href={outputUrl} download={cachedExport?.filename ?? safeFilename} />}>
-              <Download className="size-3.5" />
-              Tải xuống
-            </Button>
-          ) : isUpToDateSampleExport && outputUrl ? (
+          {running ? (
             <>
               <Button
+                type="button"
                 variant="outline"
-                render={<a href={outputUrl} download={cachedExport?.filename ?? safeFilename} />}
+                onClick={cancelBackgroundExport}
+                className="border-coral/40 text-coral hover:bg-coral-container/30"
               >
-                <Download className="size-3.5" />
-                Tải bản thử 10s
+                <Square className="size-3" />
+                Hủy xuất
               </Button>
               <Button
                 type="button"
-                disabled={running || !videoFile || cues.length === 0}
-                onClick={() => void handleStartBurnIn(false)}
+                onClick={() => handleClose(false)}
               >
-                {running ? 'Đang xuất video...' : 'Xuất toàn bộ MP4'}
+                Ẩn xuống nền
               </Button>
             </>
           ) : (
             <>
-              {hasCachedExport && outputUrl ? (
-                <Button
-                  variant="ghost"
-                  render={<a href={outputUrl} download={cachedExport?.filename ?? safeFilename} />}
-                >
-                  <Download className="size-3.5" />
-                  Tải bản cũ
-                </Button>
-              ) : null}
               <Button
                 type="button"
                 variant="outline"
-                disabled={running || !videoFile || cues.length === 0}
-                onClick={() => void handleStartBurnIn(true)}
+                onClick={() => handleClose(false)}
               >
-                Xuất thử 10s
+                Đóng
               </Button>
-              <Button
-                type="button"
-                disabled={running || !videoFile || cues.length === 0}
-                onClick={() => void handleStartBurnIn(false)}
-              >
-                {running
-                  ? 'Đang xuất video...'
-                  : hasProjectChangesSinceExport
-                    ? 'Xuất bản MP4 mới'
-                    : hasCachedExport
-                      ? 'Xuất theo chế độ mới'
-                      : 'Bắt đầu xuất MP4'}
-              </Button>
+              {isUpToDateFullExport && outputUrl ? (
+                <Button render={<a href={outputUrl} download={cachedExport?.filename ?? safeFilename} />}>
+                  <Download className="size-3.5" />
+                  Tải xuống
+                </Button>
+              ) : isUpToDateSampleExport && outputUrl ? (
+                <>
+                  <Button
+                    variant="outline"
+                    render={<a href={outputUrl} download={cachedExport?.filename ?? safeFilename} />}
+                  >
+                    <Download className="size-3.5" />
+                    Tải bản thử 10s
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={isRunningOtherProject || !videoFile || cues.length === 0}
+                    onClick={() => handleStartBurnIn(false)}
+                  >
+                    Xuất toàn bộ MP4
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {hasCachedExport && outputUrl ? (
+                    <Button
+                      variant="ghost"
+                      render={<a href={outputUrl} download={cachedExport?.filename ?? safeFilename} />}
+                    >
+                      <Download className="size-3.5" />
+                      Tải bản cũ
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isRunningOtherProject || !videoFile || cues.length === 0}
+                    onClick={() => handleStartBurnIn(true)}
+                  >
+                    Xuất thử 10s
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={isRunningOtherProject || !videoFile || cues.length === 0}
+                    onClick={() => handleStartBurnIn(false)}
+                  >
+                    {hasProjectChangesSinceExport
+                      ? 'Xuất bản MP4 mới'
+                      : hasCachedExport
+                        ? 'Xuất theo chế độ mới'
+                        : 'Bắt đầu xuất MP4'}
+                  </Button>
+                </>
+              )}
             </>
           )}
         </DialogFooter>

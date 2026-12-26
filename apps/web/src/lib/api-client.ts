@@ -223,6 +223,7 @@ export const apiClient = {
       endTime?: string;
       startMs?: number;
       endMs?: number;
+      disabled?: boolean;
     }>,
   ): Promise<ProjectDetail> {
     return requestJson<ProjectDetail>(
@@ -245,6 +246,7 @@ export const apiClient = {
       endMs: number;
       zh: string;
       vi?: string;
+      disabled?: boolean;
     }>,
   ): Promise<ProjectDetail> {
     return requestJson<ProjectDetail>(

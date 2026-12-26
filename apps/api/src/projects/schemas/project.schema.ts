@@ -39,6 +39,9 @@ class SubtitleCueDoc implements SubtitleCue {
 
   @Prop()
   vi?: string;
+
+  @Prop({ default: false })
+  disabled?: boolean;
 }
 
 const SubtitleCueSchema = SchemaFactory.createForClass(SubtitleCueDoc);

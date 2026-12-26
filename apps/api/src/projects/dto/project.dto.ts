@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsMongoId,
@@ -98,6 +99,10 @@ export class CueUpdateItemDto {
   @IsNumber()
   @Min(0)
   endMs?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  disabled?: boolean;
 }
 
 export class UpdateCuesDto {
@@ -134,6 +139,10 @@ export class FullCueItemDto {
   @IsOptional()
   @IsString()
   vi?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  disabled?: boolean;
 }
 
 export class ReplaceCuesDto {

@@ -10,12 +10,13 @@ export function lintSubtitlesClient(
   maxCps: number = DEFAULT_MAX_CPS,
 ): LintIssue[] {
   const issues: LintIssue[] = [];
+  const activeCues = cues.filter((c) => !c.disabled);
 
-  for (let i = 0; i < cues.length; i++) {
-    const cue = cues[i];
+  for (let i = 0; i < activeCues.length; i++) {
+    const cue = activeCues[i];
     if (!cue) continue;
 
-    const prev = i > 0 ? cues[i - 1] : undefined;
+    const prev = i > 0 ? activeCues[i - 1] : undefined;
     if (prev && cue.startMs < prev.endMs) {
       issues.push({
         cueId: cue.id,

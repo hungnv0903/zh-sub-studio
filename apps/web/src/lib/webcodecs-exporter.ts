@@ -1,5 +1,6 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import {
+  buildVideoCssFilter,
   drawSubtitleOnCanvas,
   hexToRgba,
   resolveOutputDimensions,
@@ -37,7 +38,25 @@ export function resolveTargetBitrate(
   return Math.min(16_000_000, Math.round(baseBitrate * fpsFactor * qualityFactor));
 }
 
-async function seekVideo(video: HTMLVideoElement, timeSec: number): Promise<void> {
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Đã hủy xuất video.', 'AbortError');
+  }
+}
+
+async function seekVideo(
+  video: HTMLVideoElement,
+  timeSec: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal);
   if (Math.abs(video.currentTime - timeSec) < 0.001) {
     return;
   }
@@ -50,12 +69,18 @@ async function seekVideo(video: HTMLVideoElement, timeSec: number): Promise<void
       cleanup();
       reject(new Error('Không thể seek khung hình video.'));
     };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('Đã hủy xuất video.', 'AbortError'));
+    };
     const cleanup = () => {
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('error', onError);
+      signal?.removeEventListener('abort', onAbort);
     };
     video.addEventListener('seeked', onSeeked, { once: true });
     video.addEventListener('error', onError, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true });
     video.currentTime = timeSec;
   });
 }
@@ -85,6 +110,7 @@ export async function exportVideoWithWebCodecs(params: {
   overlay: OverlayConfig;
   fps?: number;
   quality?: 'high' | 'balanced';
+  signal?: AbortSignal;
   onProgress?: (percent: number, stage: string) => void;
 }): Promise<Blob> {
   if (!isWebCodecsSupported()) {
@@ -92,6 +118,8 @@ export async function exportVideoWithWebCodecs(params: {
       'Trình duyệt hiện tại không hỗ trợ WebCodecs VideoEncoder. Hãy dùng chế độ ffmpeg.wasm.',
     );
   }
+
+  throwIfAborted(params.signal);
 
   const fps = params.fps ?? 30;
   const videoUrl = URL.createObjectURL(params.videoFile);
@@ -101,12 +129,32 @@ export async function exportVideoWithWebCodecs(params: {
   video.src = videoUrl;
 
   const logoImg = params.logoFile ? await loadImage(params.logoFile) : null;
+  let encoder: VideoEncoder | null = null;
 
   try {
+    throwIfAborted(params.signal);
     params.onProgress?.(5, 'Đang đọc metadata video...');
     await new Promise<void>((resolve, reject) => {
-      video.onloadedmetadata = () => resolve();
-      video.onerror = () => reject(new Error('Không đọc được metadata video.'));
+      const onMeta = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = () => {
+        cleanup();
+        reject(new Error('Không đọc được metadata video.'));
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(new DOMException('Đã hủy xuất video.', 'AbortError'));
+      };
+      const cleanup = () => {
+        video.removeEventListener('loadedmetadata', onMeta);
+        video.removeEventListener('error', onErr);
+        params.signal?.removeEventListener('abort', onAbort);
+      };
+      video.addEventListener('loadedmetadata', onMeta, { once: true });
+      video.addEventListener('error', onErr, { once: true });
+      params.signal?.addEventListener('abort', onAbort, { once: true });
     });
 
     const outDims = resolveOutputDimensions(
@@ -152,7 +200,7 @@ export async function exportVideoWithWebCodecs(params: {
 
     const frameDurationUs = Math.round(1_000_000 / fps);
     let encoderError: Error | null = null;
-    const encoder = new VideoEncoder({
+    encoder = new VideoEncoder({
       output: (chunk, meta) => {
         try {
           const data = new Uint8Array(chunk.byteLength);
@@ -243,7 +291,9 @@ export async function exportVideoWithWebCodecs(params: {
 
     encoder.configure(chosenConfig);
 
-    const srcRatio = (video.videoWidth || width) / (video.videoHeight || height);
+    const srcW = video.videoWidth || width;
+    const srcH = video.videoHeight || height;
+    const srcRatio = srcW / srcH;
     const dstRatio = width / height;
     let drawW = width;
     let drawH = height;
@@ -259,14 +309,88 @@ export async function exportVideoWithWebCodecs(params: {
       drawX = (width - drawW) / 2;
     }
 
+    // Light Creator Video Polish parameters (100% Preview–Export parity)
+    const videoZoom = Math.min(1.35, Math.max(1, params.videoEdit.zoom ?? 1));
+    const flipH = Boolean(params.videoEdit.flipHorizontal);
+    const colorFilter = buildVideoCssFilter(params.videoEdit);
+    const useBlurredBg =
+      params.videoEdit.backgroundMode === 'blur' &&
+      params.videoEdit.aspectRatio !== 'original' &&
+      (drawX > 1 || drawY > 1);
+    const useFadeInOut = Boolean(params.videoEdit.fadeInOut);
+
+    // Cover rect for blurred background fill
+    let coverW = width;
+    let coverH = height;
+    let coverX = 0;
+    let coverY = 0;
+    if (srcRatio > dstRatio) {
+      coverH = height;
+      coverW = height * srcRatio;
+      coverX = (width - coverW) / 2;
+    } else {
+      coverW = width;
+      coverH = width / srcRatio;
+      coverY = (height - coverH) / 2;
+    }
+
+    // Crop source rect inside original video when zoomed > 1.0
+    const cropW = srcW / videoZoom;
+    const cropH = srcH / videoZoom;
+    const cropX = (srcW - cropW) / 2;
+    const cropY = (srcH - cropH) / 2;
+
+    const drawPolishedVideo = (extraFilter?: string) => {
+      const combinedFilter = [
+        colorFilter !== 'none' ? colorFilter : '',
+        extraFilter ?? '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      ctx.save();
+      if (combinedFilter) {
+        ctx.filter = combinedFilter;
+      }
+      if (flipH) {
+        ctx.translate(width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(video, cropX, cropY, cropW, cropH, drawX, drawY, drawW, drawH);
+      ctx.restore();
+    };
+
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      throwIfAborted(params.signal);
       const currentSec = startSec + frameIdx / fps;
       const currentMs = currentSec * 1000;
-      await seekVideo(video, currentSec);
+      await seekVideo(video, currentSec, params.signal);
+      throwIfAborted(params.signal);
 
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(video, drawX, drawY, drawW, drawH);
+
+      // Optional CapCut-style blurred video background fill (replaces black letterbox bars)
+      if (useBlurredBg) {
+        const bgFilter = [
+          colorFilter !== 'none' ? colorFilter : '',
+          'blur(24px)',
+          'brightness(0.75)',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        ctx.save();
+        ctx.filter = bgFilter;
+        if (flipH) {
+          ctx.translate(width, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(video, cropX, cropY, cropW, cropH, coverX, coverY, coverW, coverH);
+        ctx.restore();
+      }
+
+      // Main video frame (with flip, zoom & color filter)
+      drawPolishedVideo();
 
       // Cover Box (Blur or Solid)
       if (params.blurBox.enabled) {
@@ -286,9 +410,7 @@ export async function exportVideoWithWebCodecs(params: {
           ctx.beginPath();
           ctx.rect(bx, by, bw, bh);
           ctx.clip();
-          ctx.filter = `blur(${params.blurBox.blurStrength}px)`;
-          ctx.drawImage(video, drawX, drawY, drawW, drawH);
-          ctx.filter = 'none';
+          drawPolishedVideo(`blur(${params.blurBox.blurStrength}px)`);
           ctx.restore();
         }
       }
@@ -329,6 +451,17 @@ export async function exportVideoWithWebCodecs(params: {
       );
       ctx.drawImage(subCanvas, 0, 0);
 
+      // Optional 0.5s Fade-in / Fade-out overlay
+      if (useFadeInOut && durationSec > 0.6) {
+        const elapsedSec = currentSec - startSec;
+        const remainSec = endSec - currentSec;
+        const fadeFactor = Math.min(1, elapsedSec / 0.5, remainSec / 0.5);
+        if (fadeFactor < 0.999) {
+          ctx.fillStyle = `rgba(0,0,0,${(1 - Math.max(0, fadeFactor)).toFixed(3)})`;
+          ctx.fillRect(0, 0, width, height);
+        }
+      }
+
       const videoFrame = new VideoFrame(canvas, {
         timestamp: Math.round((frameIdx * 1_000_000) / fps),
         duration: frameDurationUs,
@@ -349,16 +482,29 @@ export async function exportVideoWithWebCodecs(params: {
       }
     }
 
+    throwIfAborted(params.signal);
     await encoder.flush();
+    throwIfAborted(params.signal);
     if (encoderError) {
       throw encoderError;
     }
     encoder.close();
+    encoder = null;
     muxer.finalize();
 
     params.onProgress?.(100, 'Hoàn tất xuất video tăng tốc phần cứng!');
     return new Blob([target.buffer], { type: 'video/mp4' });
   } finally {
+    if (encoder && encoder.state !== 'closed') {
+      try {
+        encoder.close();
+      } catch {
+        // Ignore close errors during abort cleanup
+      }
+    }
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
     URL.revokeObjectURL(videoUrl);
   }
 }

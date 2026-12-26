@@ -65,6 +65,7 @@ export function computeDuckedIntervals(
   const raw: DuckedInterval[] = [];
 
   for (const cue of cues) {
+    if (cue.disabled) continue;
     const startMs = Math.max(0, cue.startMs - padBeforeMs);
     const endMs = Math.max(cue.startMs + 200, cue.endMs) + padAfterMs;
     raw.push({ startMs, endMs });
@@ -143,7 +144,9 @@ export function computeCueDubbingPlan(
   maxSpeedUp: number = MAX_AUTO_FIT_SPEED,
   baseSpeedMultiplier: number = 1,
 ): CueDubbingPlanItem[] {
-  const sorted = [...cues].sort((a, b) => a.startMs - b.startMs);
+  const sorted = cues
+    .filter((c) => !c.disabled)
+    .sort((a, b) => a.startMs - b.startMs);
   const plan: CueDubbingPlanItem[] = [];
   const safeBaseSpeed = Math.max(0.65, baseSpeedMultiplier);
   let cursorEndMs = 0;
@@ -273,10 +276,27 @@ function normalizeProvider(raw: string): StoredDubbingProvider {
   return 'edge';
 }
 
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
  * Synthesizes all cues that are missing or whose text/voice settings changed.
- * Reuses cached clips seamlessly and enforces strict single-voice consistency
- * (never leaves a mixed track of Edge-TTS + Google fallback voices).
+ * Reuses cached clips seamlessly and enforces STRICT single-voice purity:
+ * - Never silently switches Hoài My / Nam Minh to Chị Google (`allowFallback: false`).
+ * - Never mixes clips from two different providers or voice presets in one track.
+ * - Runs an automatic second recovery pass on any transient Microsoft Edge drops.
  */
 export async function synthesizeProjectDubbing(params: {
   cues: SubtitleCue[];
@@ -293,19 +313,26 @@ export async function synthesizeProjectDubbing(params: {
   unifiedToVoiceId: string | null;
 }> {
   const { cues, config, existingClips, signal, onProgress } = params;
+  const isGoogleVoice = config.voiceId === 'google_vi_female';
+  const expectedProvider: StoredDubbingProvider = isGoogleVoice
+    ? 'google'
+    : 'edge';
+
   // Microsoft Edge-TTS drops connections when burst concurrently; keep Edge strictly
   // serialized (1) while free Google TTS handles 3 parallel lines effortlessly.
-  const defaultConcurrency = config.voiceId === 'google_vi_female' ? 3 : 1;
-  const concurrency = Math.max(1, Math.min(4, params.concurrency ?? defaultConcurrency));
+  const defaultConcurrency = isGoogleVoice ? 3 : 1;
+  const concurrency = Math.max(
+    1,
+    Math.min(4, params.concurrency ?? defaultConcurrency),
+  );
 
   const nextClips: Record<number, StoredDubbingClip> = {};
   const tasks: Array<{ cue: SubtitleCue; text: string; hash: string }> = [];
-  const textByCueId: Record<number, string> = {};
 
   for (const cue of cues) {
+    if (cue.disabled) continue;
     const text = cleanSubtitleForDubbing(cue.vi?.trim() || '');
     if (!text) continue;
-    textByCueId[cue.id] = text;
 
     const hash = computeDubbingCueHash(
       text,
@@ -314,7 +341,12 @@ export async function synthesizeProjectDubbing(params: {
       config.pitchHz,
     );
     const cached = existingClips[cue.id];
-    if (cached && cached.hash === hash && cached.blob.size > 0 && cached.provider) {
+    if (
+      cached &&
+      cached.hash === hash &&
+      cached.blob.size > 0 &&
+      cached.provider === expectedProvider
+    ) {
       nextClips[cue.id] = cached;
     } else {
       tasks.push({ cue, text, hash });
@@ -324,11 +356,45 @@ export async function synthesizeProjectDubbing(params: {
   const total = tasks.length;
   let completed = 0;
   let synthesizedCount = 0;
-  let fallbackCount = 0;
-  const failedCueIds: number[] = [];
-  let cursor = 0;
+  const pass1Failed: Array<{ cue: SubtitleCue; text: string; hash: string }> = [];
+
+  const synthesizeTask = async (task: {
+    cue: SubtitleCue;
+    text: string;
+    hash: string;
+  }): Promise<boolean> => {
+    const { blob, provider: rawProvider } =
+      await apiClient.synthesizeDubbingWithMeta(
+        {
+          text: task.text,
+          voice: config.voiceId,
+          ratePercent: 0,
+          pitchHz: config.pitchHz,
+          // Strictly forbid cross-voice fallback so Hoài My / Nam Minh NEVER mix with Chị Google
+          allowFallback: false,
+        },
+        signal,
+      );
+    const provider = normalizeProvider(rawProvider);
+    if (provider !== expectedProvider) {
+      throw new Error(
+        `Unexpected voice provider "${provider}" (expected "${expectedProvider}").`,
+      );
+    }
+    const durationMs = await decodeBlobDurationMs(blob);
+    nextClips[task.cue.id] = {
+      cueId: task.cue.id,
+      hash: task.hash,
+      blob,
+      durationMs,
+      provider,
+    };
+    synthesizedCount++;
+    return true;
+  };
 
   if (total > 0) {
+    let cursor = 0;
     const worker = async () => {
       while (cursor < tasks.length) {
         if (signal?.aborted) return;
@@ -337,34 +403,11 @@ export async function synthesizeProjectDubbing(params: {
         if (!task) return;
 
         try {
-          const { blob, provider: rawProvider } =
-            await apiClient.synthesizeDubbingWithMeta(
-              {
-                text: task.text,
-                voice: config.voiceId,
-                ratePercent: 0,
-                pitchHz: config.pitchHz,
-                allowFallback: true,
-              },
-              signal,
-            );
-          const provider = normalizeProvider(rawProvider);
-          const durationMs = await decodeBlobDurationMs(blob);
-          nextClips[task.cue.id] = {
-            cueId: task.cue.id,
-            hash: task.hash,
-            blob,
-            durationMs,
-            provider,
-          };
-          synthesizedCount++;
-          if (provider === 'google-fallback') {
-            fallbackCount++;
-          }
+          await synthesizeTask(task);
         } catch (err: unknown) {
           if (signal?.aborted) return;
-          console.warn(`[dubbing] cue #${task.cue.id} failed:`, err);
-          failedCueIds.push(task.cue.id);
+          console.warn(`[dubbing] pass 1 cue #${task.cue.id} failed:`, err);
+          pass1Failed.push(task);
         } finally {
           completed++;
           onProgress?.(completed, total, task.cue.id);
@@ -377,95 +420,27 @@ export async function synthesizeProjectDubbing(params: {
     );
   }
 
-  if (signal?.aborted) {
-    return {
-      clips: nextClips,
-      synthesizedCount,
-      failedCueIds,
-      fallbackCount,
-      unifiedToVoiceId: null,
-    };
-  }
-
-  // Strict single-voice consistency guard:
-  // If Edge-TTS had to fall back to Google on any line, unify the whole track
-  // to `google_vi_female` so two different voice actors never alternate mid-video.
-  let unifiedToVoiceId: string | null = null;
-  const usedFallback =
-    config.voiceId !== 'google_vi_female' &&
-    Object.values(nextClips).some((c) => c.provider === 'google-fallback');
-
-  if (usedFallback) {
-    unifiedToVoiceId = 'google_vi_female';
-    const unifyTasks: Array<{ cueId: number; text: string; hash: string }> = [];
-
-    for (const [idStr, clip] of Object.entries(nextClips)) {
-      const cueId = Number(idStr);
-      const text = textByCueId[cueId];
-      if (!text) continue;
-      const googleHash = computeDubbingCueHash(
-        text,
-        'google_vi_female',
-        config.ratePercent,
-        0,
-      );
-
-      if (clip.provider === 'google' || clip.provider === 'google-fallback') {
-        nextClips[cueId] = {
-          ...clip,
-          hash: googleHash,
-          provider: 'google',
-        };
-      } else {
-        unifyTasks.push({ cueId, text, hash: googleHash });
+  // Automatic Pass 2 recovery for transient Edge-TTS drops using the EXACT same voice
+  const failedCueIds: number[] = [];
+  if (pass1Failed.length > 0 && !signal?.aborted) {
+    await sleepAbortable(1_800, signal);
+    let recoveryDone = 0;
+    for (const task of pass1Failed) {
+      if (signal?.aborted) break;
+      try {
+        await synthesizeTask(task);
+      } catch (err: unknown) {
+        if (signal?.aborted) break;
+        console.warn(`[dubbing] pass 2 cue #${task.cue.id} failed:`, err);
+        failedCueIds.push(task.cue.id);
+      } finally {
+        recoveryDone++;
+        onProgress?.(
+          Math.max(0, total - pass1Failed.length + recoveryDone),
+          total,
+          task.cue.id,
+        );
       }
-    }
-
-    if (unifyTasks.length > 0) {
-      let unifyCursor = 0;
-      let unifyDone = 0;
-      const unifyTotal = unifyTasks.length;
-
-      const unifyWorker = async () => {
-        while (unifyCursor < unifyTasks.length) {
-          if (signal?.aborted) return;
-          const idx = unifyCursor++;
-          const uTask = unifyTasks[idx];
-          if (!uTask) return;
-
-          try {
-            const { blob } = await apiClient.synthesizeDubbingWithMeta(
-              {
-                text: uTask.text,
-                voice: 'google_vi_female',
-                ratePercent: 0,
-                pitchHz: 0,
-                allowFallback: true,
-              },
-              signal,
-            );
-            const durationMs = await decodeBlobDurationMs(blob);
-            nextClips[uTask.cueId] = {
-              cueId: uTask.cueId,
-              hash: uTask.hash,
-              blob,
-              durationMs,
-              provider: 'google',
-            };
-            synthesizedCount++;
-          } catch (err: unknown) {
-            if (signal?.aborted) return;
-            console.warn(`[dubbing] unify cue #${uTask.cueId} failed:`, err);
-          } finally {
-            unifyDone++;
-            onProgress?.(unifyDone, unifyTotal, uTask.cueId);
-          }
-        }
-      };
-
-      await Promise.all(
-        Array.from({ length: Math.min(3, unifyTotal) }, () => unifyWorker()),
-      );
     }
   }
 
@@ -473,8 +448,8 @@ export async function synthesizeProjectDubbing(params: {
     clips: nextClips,
     synthesizedCount,
     failedCueIds,
-    fallbackCount,
-    unifiedToVoiceId,
+    fallbackCount: 0,
+    unifiedToVoiceId: null,
   };
 }
 
@@ -487,6 +462,9 @@ export async function synthesizeSingleCueDubbing(params: {
   if (!text) {
     throw new Error('Dòng phụ đề này chưa có lời thoại tiếng Việt.');
   }
+  const expectedProvider: StoredDubbingProvider =
+    params.config.voiceId === 'google_vi_female' ? 'google' : 'edge';
+
   const hash = computeDubbingCueHash(
     text,
     params.config.voiceId,
@@ -500,11 +478,16 @@ export async function synthesizeSingleCueDubbing(params: {
         voice: params.config.voiceId,
         ratePercent: 0,
         pitchHz: params.config.pitchHz,
-        allowFallback: true,
+        allowFallback: false,
       },
       params.signal,
     );
   const provider = normalizeProvider(rawProvider);
+  if (provider !== expectedProvider) {
+    throw new Error(
+      `Giọng trả về không khớp (${provider} ≠ ${expectedProvider}). Hãy thử lại để giữ đồng nhất 1 giọng.`,
+    );
+  }
   const durationMs = await decodeBlobDurationMs(blob);
   return {
     clip: {

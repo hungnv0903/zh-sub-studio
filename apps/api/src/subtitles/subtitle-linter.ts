@@ -11,14 +11,15 @@ export function lintSubtitles(
   const maxLineLength = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
   const maxCps = options.maxCps ?? DEFAULT_MAX_CPS;
   const issues: LintIssue[] = [];
+  const activeCues = cues.filter((c) => !c.disabled);
 
-  for (let index = 0; index < cues.length; index++) {
-    const cue = cues[index];
+  for (let index = 0; index < activeCues.length; index++) {
+    const cue = activeCues[index];
     if (!cue) {
       continue;
     }
 
-    const previousCue = index > 0 ? cues[index - 1] : undefined;
+    const previousCue = index > 0 ? activeCues[index - 1] : undefined;
     if (previousCue && cue.startMs < previousCue.endMs) {
       issues.push({
         cueId: cue.id,
