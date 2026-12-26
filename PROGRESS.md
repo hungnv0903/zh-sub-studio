@@ -16,6 +16,7 @@
 | Đợt hoàn thiện **BuSub** | Đổi tên + logo **BuSub**, giao diện tối theo `design/`, bắt buộc Auth, NLE 1 màn hình, Hybrid GPU Export, Theater Preview & đồng bộ `studioConfig` | 🟢 Hoàn thành | `2026-12-25` |
 | Đợt hoàn thiện **Lồng tiếng AI & Xuất bản YouTube** | Lồng tiếng AI miễn phí (Edge-TTS + Chị Google + WSOLA giữ tông + Smart-Flow + Auto-Ducking 60fps), Timeline 2 tầng kiểu CapCut, Cache MP4 đã xuất & YouTube SEO Generator | 🟢 Hoàn thành | `2026-12-25` |
 | Đợt hoàn thiện **Creator Workflow (Slice 1–4)** | Tìm & Thay thế hàng loạt (`Ctrl+H`), Mẫu kênh (Brand Kit + Logo), Tạo Ảnh bìa Thumbnail 1 chạm (tab 3 modal Xuất) & Thư viện Dự án nâng cao | 🟢 Hoàn thành | `2026-12-26` |
+| Đợt hoàn thiện **Production & Studio NLE Pro** | Deploy Vercel + Render, Swagger API, Ghi nhớ mật khẩu AES-GCM, Xuất video chạy ngầm, Lồng tiếng đồng nhất 1 giọng, Undo/Redo toàn Studio, Bật/tắt dòng sub, Nghe thử 1 đoạn, Đường gióng CapCut & Tab **Hiệu ứng** video | 🟢 Hoàn thành | `2026-12-27` |
 | Giai đoạn mở rộng (**S1–S2 & D4**) | Đăng trực tiếp **YouTube (Shorts/Video)** & **Facebook Fanpage Reels**, Lồng tiếng AI đa nhân vật / cao cấp (chi tiết tại `docs/ke_hoach_mo_rong.md`) | ⏳ Kế hoạch | — |
 
 ---
@@ -343,7 +344,19 @@
 - [x] **Tính năng Ghi nhớ mật khẩu & phiên đăng nhập trên màn hình Đăng nhập:**
   - Nâng cấp `apps/web/src/lib/auth-storage.ts`: phân tách `localStorage` (khi bật **Ghi nhớ mật khẩu**) vs `sessionStorage` (tự đăng xuất khi đóng trình duyệt nếu bỏ tick), đồng thời mã hóa thông tin đăng nhập nhớ sẵn bằng **Web Crypto API (`AES-256-GCM`)** với khóa không xuất được (`extractable: false`) lưu trong IndexedDB `busub-auth-keystore` (không bao giờ lưu mật khẩu dạng chữ thuần).
   - Cập nhật `apps/web/src/components/studio/auth-screen.tsx` & `subtitle-studio.tsx`: thêm checkbox **`Ghi nhớ mật khẩu`**, tự động điền lại email/mật khẩu khi quay lại trang đăng nhập, nút **`Xóa mật khẩu đã nhớ`** và chuẩn hóa `name`/`autoComplete` cho trình quản lý mật khẩu trình duyệt.
-- [x] **Xuất Video chạy ngầm toàn cục (Background Export Manager + Frozen Snapshot + Floating Pill):**
+
+#### Kết quả kiểm chứng (`2026-12-26`)
+- `apps/web`: `eslint`, `tsc --noEmit`, và `next build` production → **PASS (0 lỗi, 0 cảnh báo)**.
+- `apps/api`: `tsc --noEmit`, `nest build`, và `vitest` (**15/15 files · 66/66 tests**) → **PASS**.
+- Production live: Web https://busub.vercel.app (`200 OK`), API https://busub.onrender.com (`GET /health` `200 OK`), Swagger cục bộ `/docs` (`200 OK`).
+
+---
+
+### 2026-12-27
+**Mục tiêu:** Hoàn thiện trải nghiệm dựng NLE chuẩn CapCut (xuất video chạy ngầm, đồng nhất giọng đọc AI, Undo/Redo toàn Studio, bật/tắt từng dòng sub, đường gióng căn giữa và tab Hiệu ứng màu/hình video).
+
+#### Hoàn thành
+- [x] **Xuất Video chạy ngầm toàn cục (Background Export Manager + Frozen Snapshot + Tiến trình trên Home):**
   - Tạo `apps/web/src/lib/ffmpeg-mutex.ts` và bọc `apps/web/src/lib/audio-extractor.ts` để điều phối hàng đợi FIFO giữa tác vụ tách audio ASR mới và bước `ffmpeg.wasm` khi xuất video, tránh đụng bộ nhớ WASM.
   - Bổ sung `AbortSignal` & `isAbortError` vào `apps/web/src/lib/webcodecs-exporter.ts` giúp hủy xuất tức thì và giải phóng `VideoEncoder` / URL sạch sẽ.
   - Tạo trình quản lý xuất ngầm toàn cục `apps/web/src/lib/export-manager.ts` (`useExportManagerStore`, tối đa 1 tác vụ xuất MP4 tại một thời điểm, chụp đóng băng snapshot cố định `cues`/`style`/`blurBox`/`videoEdit`/`overlay`/`dubbing` + `startSignature` lúc bấm Xuất để người dùng thoải mái sửa/lưu tiếp hoặc mở dự án khác mà không làm sai lệch video đang render; hỗ trợ hủy thật `AbortController` + `ffmpeg.terminate()`).
@@ -372,7 +385,7 @@
   - Tách riêng thành tab thứ 5 **`Hiệu ứng`** ở cột phải Studio và tinh gọn 4 icon hành động (Xem trước, Tải xuống, Đổi tên, Xóa) thành 1 hàng đáy đồng đều trên từng thẻ dự án trong `project-library-panel.tsx`.
   - Đồng bộ render chính xác trên cả 3 tầng: xem trước trực tiếp 60fps (`studio-nle-workspace.tsx` + canvas nền mờ 180px), xuất **Hybrid WebCodecs** (`webcodecs-exporter.ts`) và xuất **`ffmpeg.wasm`** (`buildFfmpegBurnInArgs` + `export-manager.ts`).
 
-#### Kết quả kiểm chứng
-- `apps/web`: `eslint` (9 files cập nhật), `tsc --noEmit`, và **`next build` production** → **PASS (0 lỗi, 0 cảnh báo)**.
-- `apps/api`: `tsc --noEmit`, `nest build`, và `vitest` (**15/15 files · 66/66 tests**) → **PASS**.
-- Unit check `countMatchesInCues` / `replaceInCues` → **PASS**; Web live `200 OK` tại http://localhost:3000.
+#### Kết quả kiểm chứng (`2026-12-27`)
+- `apps/api`: `tsc --noEmit`, `nest build`, và `vitest` (**15/15 files · 68/68 tests**) → **PASS**; API cục bộ tại http://localhost:4000/health → **200 OK**.
+- `apps/web`: `tsc --noEmit`, `eslint` toàn bộ các file cập nhật, và **`next build` production** (`6/6` static pages) → **PASS (0 lỗi, 0 cảnh báo)**; web cục bộ tại http://localhost:3000 → **200 OK**.
+- Đã push lên nhánh `main` (commit `32f7926`) để Vercel & Render tự động cập nhật bản Production.
