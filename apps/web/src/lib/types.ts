@@ -154,3 +154,26 @@ export interface AuthResponse {
   token: string;
   user: AuthUser;
 }
+
+export type SocialVideoPlatform = 'tiktok' | 'douyin';
+
+export interface SocialVideoQualityOption {
+  id: string;
+  label: string;
+  resolution?: string;
+  sizeBytes?: number;
+  downloadUrl: string;
+}
+
+export interface ResolvedSocialVideo {
+  platform: SocialVideoPlatform;
+  videoId: string;
+  title: string;
+  author: string;
+  durationSec: number;
+  coverUrl: string;
+  downloadUrl: string;
+  defaultQualityId?: string;
+  qualities?: SocialVideoQualityOption[];
+  filename: string;
+}

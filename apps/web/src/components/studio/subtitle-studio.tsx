@@ -41,6 +41,8 @@ import {
   saveAuthSession,
 } from '@/lib/auth-storage';
 import { readByokKeys, saveByokKeys, type ByokKeys } from '@/lib/byok-storage';
+import { useDownloadQueueStore } from '@/lib/download-queue-store';
+import { useDubbingManagerStore } from '@/lib/dubbing-manager';
 import { useEditorStyleStore } from '@/lib/editor-store';
 import { useExportManagerStore } from '@/lib/export-manager';
 import { useStudioHistoryStore } from '@/lib/studio-history';
@@ -229,21 +231,43 @@ export function SubtitleStudio() {
   const [hasSavedCurrent, setHasSavedCurrent] = useState(false);
   const studioDirty = useEditorStyleStore((s) => s.dirty);
   const activeExportJob = useExportManagerStore((s) => s.activeJob);
+  const hasActiveSocialDownload = useDownloadQueueStore((s) =>
+    s.tasks.some((t) => t.status === 'downloading' || t.status === 'queued'),
+  );
+  const hasActiveDubbing = useDubbingManagerStore((s) =>
+    Object.values(s.jobsByProject).some((j) => j.status === 'running'),
+  );
+  const lastDubbingNotification = useDubbingManagerStore(
+    (s) => s.lastNotification,
+  );
+  const dismissDubbingNotification = useDubbingManagerStore(
+    (s) => s.dismissNotification,
+  );
   const lastCompletedExport = useExportManagerStore((s) => s.lastCompleted);
   const lastExportError = useExportManagerStore((s) => s.lastError);
   const dismissCompletedExport = useExportManagerStore((s) => s.dismissCompleted);
   const dismissExportError = useExportManagerStore((s) => s.dismissError);
 
-  // Warn before accidental reload while a background MP4 export is running
+  // Warn before accidental reload while a background MP4 export, AI dubbing, or social download is running
   useEffect(() => {
-    if (!activeExportJob) return;
+    if (!activeExportJob && !hasActiveSocialDownload && !hasActiveDubbing) return;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [activeExportJob]);
+  }, [activeExportJob, hasActiveSocialDownload, hasActiveDubbing]);
+
+  // Surface background AI dubbing completion / error via top-center toast
+  useEffect(() => {
+    if (!lastDubbingNotification || lastDubbingNotification.dismissed) return;
+    const timer = window.setTimeout(() => {
+      setNotice(lastDubbingNotification.message);
+      dismissDubbingNotification();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [lastDubbingNotification, dismissDubbingNotification]);
 
   // Surface background export completion / failure via the top-center auto-dismiss toast
   useEffect(() => {
@@ -515,7 +539,7 @@ export function SubtitleStudio() {
     preset: TranslationPresetId;
     seriesId?: string;
     autoTranslate: boolean;
-  }) => {
+  }): Promise<string | undefined> => {
     setAsrProcessing(true);
     setAsrError(null);
     setAsrProgress(5);
@@ -585,10 +609,12 @@ export function SubtitleStudio() {
 
       setAsrProgress(100);
       setAsrStage('');
+      return created._id;
     } catch (err: unknown) {
       setAsrError(
         err instanceof Error ? err.message : 'Xử lý Video-first thất bại.',
       );
+      return undefined;
       setAsrStage('');
     } finally {
       setAsrProcessing(false);
@@ -624,6 +650,8 @@ export function SubtitleStudio() {
     await apiClient.deleteProject(id);
     clearCuesDraft(id);
     useEditorStyleStore.getState().clearProjectDraft(id);
+    useDownloadQueueStore.getState().unlinkProject(id);
+    useDubbingManagerStore.getState().clearProjectJob(id);
     void deleteLocalVideoForProject(id);
     setProjects((prev) => {
       const next = prev.filter((p) => p._id !== id);
@@ -1355,11 +1383,16 @@ export function SubtitleStudio() {
             ) : (
               <VideoFirstDropzone
                 seriesList={seriesList}
+                existingProjectIds={projects.map((p) => p._id)}
                 processing={asrProcessing}
                 progress={asrProgress}
                 stage={asrStage}
                 error={asrError}
                 onStartVideoPipeline={handleStartVideoPipeline}
+                onOpenExistingProject={(projectId) => {
+                  setShowVideoHome(false);
+                  setSelectedId(projectId);
+                }}
                 onOpenSrtUpload={() => setUploadOpen(true)}
               />
             )}

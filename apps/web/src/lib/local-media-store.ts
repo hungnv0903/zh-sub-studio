@@ -12,7 +12,7 @@ interface StoredMediaRecord {
   size: number;
 }
 
-export type StoredDubbingProvider = 'edge' | 'google' | 'google-fallback';
+export type StoredDubbingProvider = 'azure' | 'edge' | 'google' | 'google-fallback';
 
 export interface StoredDubbingClip {
   cueId: number;

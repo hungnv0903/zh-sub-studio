@@ -34,3 +34,7 @@ services:
         sync: false
       - key: OPENROUTER_MODEL
         value: qwen/qwen3-235b-a22b:free
+      - key: AZURE_SPEECH_KEY
+        sync: false
+      - key: AZURE_SPEECH_REGION
+        value: southeastasia

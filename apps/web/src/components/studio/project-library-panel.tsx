@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Progress } from '@/components/ui/progress';
+import { useDubbingManagerStore } from '@/lib/dubbing-manager';
 import { useExportManagerStore } from '@/lib/export-manager';
 import {
   listCachedProjectFlags,
@@ -221,10 +222,16 @@ export function ProjectLibraryPanel({
   const completedSeqByProject = useExportManagerStore(
     (s) => s.completedSeqByProject,
   );
+  const dubbingJobsByProject = useDubbingManagerStore((s) => s.jobsByProject);
+  const cancelDubbingJob = useDubbingManagerStore((s) => s.cancelDubbingJob);
+  const dubbingCompletedSeqByProject = useDubbingManagerStore(
+    (s) => s.completedSeqByProject,
+  );
   const completedExportVersion = useMemo(
     () =>
-      Object.values(completedSeqByProject).reduce((sum, n) => sum + n, 0),
-    [completedSeqByProject],
+      Object.values(completedSeqByProject).reduce((sum, n) => sum + n, 0) +
+      Object.values(dubbingCompletedSeqByProject).reduce((sum, n) => sum + n, 0),
+    [completedSeqByProject, dubbingCompletedSeqByProject],
   );
 
   useEffect(() => {
@@ -435,8 +442,11 @@ export function ProjectLibraryPanel({
             const meta = statusMeta[project.status];
             const isEditing = editingId === project._id;
             const hasLocalVideo = cachedFlags.videoIds.has(project._id);
+            const dubbingJob = dubbingJobsByProject[project._id];
+            const isDubbingThis = dubbingJob?.status === 'running';
             const hasDubbing =
               cachedFlags.dubbingIds.has(project._id) ||
+              Boolean(dubbingCompletedSeqByProject[project._id]) ||
               Boolean(project.studioConfig?.dubbing?.enabled);
             const hasExport =
               cachedFlags.exportIds.has(project._id) ||
@@ -460,9 +470,11 @@ export function ProjectLibraryPanel({
                 className={`group rounded-xl px-2.5 py-2 transition-colors border space-y-1.5 ${
                   isExportingThis
                     ? 'bg-primary-container/15 border-primary/50'
-                    : isSelected
-                      ? 'bg-surface-high border-primary/50'
-                      : 'bg-surface-container border-transparent hover:bg-surface-high'
+                    : isDubbingThis
+                      ? 'bg-coral-container/15 border-coral/45'
+                      : isSelected
+                        ? 'bg-surface-high border-primary/50'
+                        : 'bg-surface-container border-transparent hover:bg-surface-high'
                 }`}
               >
                 {/* Top row: Thumbnail + Title + Status Badges (full card width) */}
@@ -532,7 +544,12 @@ export function ProjectLibraryPanel({
                           >
                             {meta.label}
                           </span>
-                          {hasDubbing ? (
+                          {isDubbingThis ? (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-coral/20 text-coral px-1.5 py-0.5 text-[9px] font-semibold">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              Đang tạo giọng
+                            </span>
+                          ) : hasDubbing ? (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-coral-container/70 text-on-coral-container px-1.5 py-0.5 text-[9px] font-semibold">
                               <Mic className="h-2.5 w-2.5" />
                               Lồng tiếng
@@ -555,6 +572,50 @@ export function ProjectLibraryPanel({
                     )}
                   </div>
                 </div>
+
+                {/* Compact 1-row background AI dubbing progress */}
+                {isDubbingThis && dubbingJob ? (
+                  <div
+                    title={`Đang tạo giọng đọc AI (${dubbingJob.voiceLabel}): ${dubbingJob.done}/${dubbingJob.total} dòng`}
+                    className="flex items-center gap-1.5 pt-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectProject(project._id)}
+                      className="flex-1 min-w-0 flex items-center gap-1.5 cursor-pointer group/dub"
+                    >
+                      <Mic className="h-2.5 w-2.5 text-coral shrink-0" />
+                      <Progress
+                        value={
+                          dubbingJob.total > 0
+                            ? Math.max(
+                                5,
+                                Math.round(
+                                  (dubbingJob.done / dubbingJob.total) * 100,
+                                ),
+                              )
+                            : 5
+                        }
+                        className="h-1 flex-1"
+                      />
+                      <span className="font-mono text-[10px] font-semibold text-coral tabular-nums shrink-0 group-hover/dub:underline">
+                        {dubbingJob.done}/{dubbingJob.total}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Hủy tạo giọng đọc AI"
+                      title="Hủy tạo giọng"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        cancelDubbingJob(project._id);
+                      }}
+                      className="h-4 w-4 rounded-full text-on-surface-variant hover:text-coral hover:bg-surface-highest inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ) : null}
 
                 {/* Compact 1-row background export progress */}
                 {isExportingThis && activeExportJob ? (

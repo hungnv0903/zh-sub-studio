@@ -69,11 +69,12 @@ import {
   computeDuckedIntervals,
   computeDubbingCueHash,
   getDubbingBaseSpeedMultiplier,
+  isMatchingDubbingProvider,
   isTimeInDuckedIntervals,
   MAX_AUTO_FIT_SPEED,
-  synthesizeProjectDubbing,
   synthesizeSingleCueDubbing,
 } from '@/lib/dubbing-engine';
+import { useDubbingManagerStore } from '@/lib/dubbing-manager';
 import { useEditorStyleStore } from '@/lib/editor-store';
 import { useExportManagerStore } from '@/lib/export-manager';
 import { useStudioHistoryStore } from '@/lib/studio-history';
@@ -281,7 +282,6 @@ export function StudioNleWorkspace({
 }: StudioNleWorkspaceProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const dubAudioRef = useRef<HTMLAudioElement | null>(null);
-  const dubAbortRef = useRef<AbortController | null>(null);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgBlurCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -357,19 +357,32 @@ export function StudioNleWorkspace({
   const [burnOpen, setBurnOpen] = useState(false);
   const [ocrOpen, setOcrOpen] = useState(false);
 
-  // Client-side AI Dubbing state (cached in IndexedDB per project)
+  // Client-side AI Dubbing state (generation runs globally via useDubbingManagerStore, cached in IndexedDB per project)
   const [dubClips, setDubClips] = useState<Record<number, StoredDubbingClip>>({});
   const [dubMasterBlob, setDubMasterBlob] = useState<Blob | null>(null);
   const [dubMasterUrl, setDubMasterUrl] = useState<string | null>(null);
-  const [dubGenerating, setDubGenerating] = useState(false);
   const [dubRecomposing, setDubRecomposing] = useState(false);
   const lastComposedParamsRef = useRef<string | null>(null);
-  const [dubProgress, setDubProgress] = useState<{ done: number; total: number }>({
-    done: 0,
-    total: 0,
-  });
   const [dubError, setDubError] = useState<string | null>(null);
   const [regeneratingCueId, setRegeneratingCueId] = useState<number | null>(null);
+
+  const dubbingJob = useDubbingManagerStore(
+    (s) => s.jobsByProject[project._id],
+  );
+  const dubCompletedSeq = useDubbingManagerStore(
+    (s) => s.completedSeqByProject[project._id] ?? 0,
+  );
+  const startDubbingJob = useDubbingManagerStore((s) => s.startDubbingJob);
+  const cancelDubbingJob = useDubbingManagerStore((s) => s.cancelDubbingJob);
+  const clearDubbingJob = useDubbingManagerStore((s) => s.clearProjectJob);
+  const clearDubbingJobError = useDubbingManagerStore((s) => s.clearJobError);
+
+  const dubGenerating = dubbingJob?.status === 'running';
+  const dubProgress = {
+    done: dubbingJob?.done ?? 0,
+    total: dubbingJob?.total ?? 0,
+  };
+  const effectiveDubError = dubError ?? dubbingJob?.error ?? null;
 
   // Channel Brand Kit templates (stored client-side in IndexedDB including Logo file)
   const [channelTemplates, setChannelTemplates] = useState<ChannelTemplateRecord[]>([]);
@@ -537,7 +550,7 @@ export function StudioNleWorkspace({
     }
   }, [onRestoreCuesFromHistory]);
 
-  // Load cached dubbing audio from IndexedDB when switching projects
+  // Load cached dubbing audio from IndexedDB when switching projects OR when a background dubbing job completes
   useEffect(() => {
     let active = true;
     void loadDubbingCacheForProject(project._id).then((cached) => {
@@ -545,6 +558,17 @@ export function StudioNleWorkspace({
       if (cached) {
         setDubClips(cached.clips);
         setDubMasterBlob(cached.masterWavBlob);
+        if (dubCompletedSeq > 0) {
+          const currentDubbing = useEditorStyleStore.getState().dubbing;
+          const disabledKey = project.cues
+            .filter((c) => c.disabled)
+            .map((c) => c.id)
+            .join(',');
+          lastComposedParamsRef.current = `${currentDubbing.ratePercent}|${currentDubbing.autoFit}|${disabledKey}`;
+          if (!currentDubbing.enabled) {
+            useEditorStyleStore.getState().updateDubbing({ enabled: true });
+          }
+        }
       } else {
         setDubClips({});
         setDubMasterBlob(null);
@@ -554,7 +578,8 @@ export function StudioNleWorkspace({
     return () => {
       active = false;
     };
-  }, [project._id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project._id, dubCompletedSeq]);
 
   // Strict Mode-safe object URL for master dubbing WAV track
   useEffect(() => {
@@ -627,8 +652,6 @@ export function StudioNleWorkspace({
 
   const staleDubbingCueIds = useMemo(() => {
     const stale = new Set<number>();
-    const expectedProvider =
-      dubbing.voiceId === 'google_vi_female' ? 'google' : 'edge';
     for (const cue of cues) {
       if (cue.disabled) continue;
       const text = cleanSubtitleForDubbing(cue.vi?.trim() || '');
@@ -643,7 +666,7 @@ export function StudioNleWorkspace({
       if (
         !cached ||
         cached.hash !== expectedHash ||
-        cached.provider !== expectedProvider
+        !isMatchingDubbingProvider(cached.provider, dubbing.voiceId)
       ) {
         stale.add(cue.id);
       }
@@ -1334,97 +1357,25 @@ export function StudioNleWorkspace({
     });
   };
 
-  const handleGenerateAllDubbing = async () => {
+  const handleGenerateAllDubbing = () => {
     if (translatedCuesCount === 0) {
       setDubError('Chưa có dòng phụ đề tiếng Việt nào để lồng tiếng.');
       return;
     }
+    if (dubGenerating) return;
 
-    const controller = new AbortController();
-    dubAbortRef.current = controller;
-    setDubGenerating(true);
     setDubError(null);
-    setDubProgress({ done: 0, total: staleDubbingCueIds.size || translatedCuesCount });
-
-    try {
-      const { clips, synthesizedCount, failedCueIds } =
-        await synthesizeProjectDubbing({
-          cues,
-          config: dubbing,
-          existingClips: dubClips,
-          signal: controller.signal,
-          onProgress: (done, total) => setDubProgress({ done, total }),
-        });
-
-      if (controller.signal.aborted) {
-        onNotify('Đã hủy tạo giọng đọc AI.');
-        return;
-      }
-
-      const selectedVoiceLabel =
-        DUBBING_VOICE_PRESETS.find((v) => v.id === dubbing.voiceId)?.label ??
-        dubbing.voiceId;
-
-      if (Object.keys(clips).length === 0) {
-        setDubError(
-          `Máy chủ Edge-TTS của Microsoft đang quá tải nên chưa tạo được dòng nào cho giọng "${selectedVoiceLabel}". Hãy thử lại sau ít giây hoặc tự chọn giọng "Chị Google" để tạo tức thì.`,
-        );
-        return;
-      }
-
-      const effectiveBaseSpeed = getDubbingBaseSpeedMultiplier(
-        dubbing.voiceId,
-        dubbing.ratePercent,
-      );
-
-      const { masterWavBlob, plan } = await composeMasterDubbingWav({
-        cues,
-        clips,
-        videoDurationMs: videoMeta.durationMs,
-        autoFit: dubbing.autoFit,
-        baseSpeedMultiplier: effectiveBaseSpeed,
-      });
-
-      setDubClips(clips);
-      setDubMasterBlob(masterWavBlob);
-      const disabledKey = cues
-        .filter((c) => c.disabled)
-        .map((c) => c.id)
-        .join(',');
-      lastComposedParamsRef.current = `${dubbing.ratePercent}|${dubbing.autoFit}|${disabledKey}`;
-      void saveDubbingCacheForProject(project._id, clips, masterWavBlob);
-
-      if (!dubbing.enabled) {
-        updateDubbing({ enabled: true });
-      }
-
-      const overflowCount = plan.filter((p) => p.overflowMs > 0).length;
-      if (failedCueIds.length > 0) {
-        setDubError(
-          `Đã giữ nguyên 100% giọng "${selectedVoiceLabel}" (${plan.length}/${translatedCuesCount} dòng). Còn ${failedCueIds.length} dòng bị Microsoft ngắt kết nối (#${failedCueIds.slice(0, 5).join(', ')}) — bấm lại nút trên để tạo bù đúng giọng này.`,
-        );
-      }
-      if (synthesizedCount === 0) {
-        onNotify(
-          `Đã ghép lại track lồng tiếng (${plan.length} dòng từ cache, đồng nhất 100% giọng "${selectedVoiceLabel}").`,
-        );
-      } else {
-        onNotify(
-          `Đã tạo ${plan.length}/${translatedCuesCount} dòng đồng nhất 100% giọng "${selectedVoiceLabel}"${overflowCount > 0 ? ` (${overflowCount} dòng hơi dài)` : ''}.`,
-        );
-      }
-    } catch (err: unknown) {
-      if (!controller.signal.aborted) {
-        setDubError(
-          err instanceof Error
-            ? err.message
-            : 'Tạo giọng đọc lồng tiếng thất bại.',
-        );
-      }
-    } finally {
-      dubAbortRef.current = null;
-      setDubGenerating(false);
-    }
+    clearDubbingJobError(project._id);
+    startDubbingJob({
+      projectId: project._id,
+      projectTitle: project.title,
+      cues,
+      config: dubbing,
+      existingClips: dubClips,
+      videoDurationMs: videoMeta.durationMs,
+      translatedCuesCount,
+      expectedTotal: staleDubbingCueIds.size || translatedCuesCount,
+    });
   };
 
   const handleRegenerateSingleCue = async (cue: SubtitleCue) => {
@@ -1435,16 +1386,14 @@ export function StudioNleWorkspace({
         cue,
         config: dubbing,
       });
-      const expectedProvider =
-        dubbing.voiceId === 'google_vi_female' ? 'google' : 'edge';
       const effectivePitch =
         dubbing.voiceId === 'google_vi_female' ? 0 : dubbing.pitchHz;
       const expectedVoicePrefix = `v3|${dubbing.voiceId}|${effectivePitch}|`;
-      // Preserve ONLY clips from the exact same voice + pitch + provider so tracks never mix voices or tones
+      // Preserve ONLY clips from the exact same voice + pitch + provider family so tracks never mix voices or tones
       const filteredExisting: Record<number, StoredDubbingClip> = {};
       for (const [idStr, existing] of Object.entries(dubClips)) {
         if (
-          existing.provider === expectedProvider &&
+          isMatchingDubbingProvider(existing.provider, dubbing.voiceId) &&
           existing.hash.startsWith(expectedVoicePrefix)
         ) {
           filteredExisting[Number(idStr)] = existing;
@@ -1540,7 +1489,7 @@ export function StudioNleWorkspace({
   ]);
 
   const handleClearDubbing = async () => {
-    dubAbortRef.current?.abort();
+    clearDubbingJob(project._id);
     lastComposedParamsRef.current = null;
     setDubClips({});
     setDubMasterBlob(null);
@@ -3685,7 +3634,7 @@ export function StudioNleWorkspace({
                         </span>
                         <button
                           type="button"
-                          onClick={() => dubAbortRef.current?.abort()}
+                          onClick={() => cancelDubbingJob(project._id)}
                           className="inline-flex items-center gap-0.5 rounded-full bg-surface-high px-2 py-0.5 text-[10px] font-semibold text-on-surface hover:bg-surface-highest cursor-pointer"
                         >
                           <X className="h-2.5 w-2.5" />
@@ -3704,7 +3653,7 @@ export function StudioNleWorkspace({
                     <button
                       type="button"
                       disabled={translatedCuesCount === 0}
-                      onClick={() => void handleGenerateAllDubbing()}
+                      onClick={handleGenerateAllDubbing}
                       className="w-full rounded-full bg-coral py-2 px-4 text-xs font-semibold text-[#400010] hover:opacity-90 disabled:opacity-45 cursor-pointer"
                     >
                       {hasDubbingTrack && staleDubbingCueIds.size > 0
@@ -3750,9 +3699,9 @@ export function StudioNleWorkspace({
                     </div>
                   ) : null}
 
-                  {dubError ? (
+                  {effectiveDubError ? (
                     <p className="rounded-lg border border-coral/40 bg-coral-container/40 px-2.5 py-1.5 text-[11px] text-on-coral-container">
-                      {dubError}
+                      {effectiveDubError}
                     </p>
                   ) : null}
                 </div>

@@ -6,6 +6,7 @@ import type {
   ProjectDetail,
   ProjectSummary,
   PronounRule,
+  ResolvedSocialVideo,
   RewriteOption,
   SeriesItem,
   StudioConfigSnapshot,
@@ -428,6 +429,114 @@ export const apiClient = {
   ): Promise<Blob> {
     const { blob } = await this.synthesizeDubbingWithMeta(payload, signal);
     return blob;
+  },
+
+  resolveSocialVideo(url: string): Promise<ResolvedSocialVideo> {
+    return requestJson<ResolvedSocialVideo>('/downloader/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+  },
+
+  getSocialStreamUrl(downloadUrl: string, filename: string): string {
+    const token = readAuthToken();
+    const params = new URLSearchParams({
+      downloadUrl,
+      filename,
+    });
+    if (token) {
+      params.set('token', token);
+    }
+    return `${API_BASE_URL}/downloader/stream?${params.toString()}`;
+  },
+
+  async downloadSocialVideoFile(params: {
+    downloadUrl: string;
+    filename: string;
+    signal?: AbortSignal;
+    onProgress?: (
+      percent: number,
+      loadedBytes: number,
+      totalBytes: number,
+      speedBytesPerSec: number,
+    ) => void;
+  }): Promise<File> {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    const token = readAuthToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
+    const response = await fetch(`${API_BASE_URL}/downloader/download`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        downloadUrl: params.downloadUrl,
+        filename: params.filename,
+      }),
+      signal: params.signal,
+    });
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        unauthorizedHandler?.();
+      }
+      let message = `Tải video thất bại (HTTP ${response.status})`;
+      try {
+        const body = (await response.json()) as { message?: string | string[] };
+        if (typeof body.message === 'string') message = body.message;
+        else if (Array.isArray(body.message)) message = body.message.join(', ');
+      } catch {
+        // Keep status message
+      }
+      throw new Error(message);
+    }
+
+    const totalHeader = response.headers.get('content-length');
+    const totalBytes = totalHeader ? Number(totalHeader) : 0;
+
+    if (!response.body) {
+      const blob = await response.blob();
+      params.onProgress?.(100, blob.size, blob.size, 0);
+      return new File([blob], params.filename, { type: 'video/mp4' });
+    }
+
+    const reader = response.body.getReader();
+    const chunks: BlobPart[] = [];
+    let loadedBytes = 0;
+    const startedAt = performance.now();
+    let lastEmitAt = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(new Uint8Array(value));
+        loadedBytes += value.byteLength;
+        const now = performance.now();
+        if (now - lastEmitAt >= 150) {
+          lastEmitAt = now;
+          const elapsedSec = Math.max(0.2, (now - startedAt) / 1000);
+          const speed = loadedBytes / elapsedSec;
+          const pct =
+            totalBytes > 0
+              ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100))
+              : Math.min(92, Math.round((loadedBytes / (12 * 1024 * 1024)) * 90));
+          params.onProgress?.(pct, loadedBytes, totalBytes, speed);
+        }
+      }
+    }
+
+    const totalElapsed = Math.max(0.1, (performance.now() - startedAt) / 1000);
+    params.onProgress?.(
+      100,
+      loadedBytes,
+      totalBytes || loadedBytes,
+      loadedBytes / totalElapsed,
+    );
+    const blob = new Blob(chunks, { type: 'video/mp4' });
+    return new File([blob], params.filename, { type: 'video/mp4' });
   },
 
   getExportUrl(projectId: string, format: 'srt' | 'ass'): string {

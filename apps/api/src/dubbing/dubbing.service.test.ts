@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   DubbingService,
+  buildAzureSsml,
   sanitizeTtsText,
   splitGoogleTtsChunks,
+  type AzureTtsEngine,
   type GoogleTtsEngine,
   type TtsEngine,
 } from './dubbing.service';
@@ -172,5 +174,55 @@ describe('DubbingService', () => {
     await expect(
       service.synthesizeText({ text: 'Không dự phòng', allowFallback: false }),
     ).rejects.toThrow(/no turn\.end received/i);
+  });
+
+  it('prefers Microsoft Azure Speech REST API when configured and falls back to Edge-TTS on error', async () => {
+    const ssml = buildAzureSsml('Xin chào <BuSub> & bạn', {
+      voice: 'vi-VN-HoaiMyNeural',
+      rate: '+5%',
+      pitch: '+0Hz',
+    });
+    expect(ssml).toContain('vi-VN-HoaiMyNeural');
+    expect(ssml).toContain('&lt;BuSub&gt; &amp; bạn');
+
+    const mockEdge: TtsEngine = {
+      synthesizeMp3: vi.fn(async () => Buffer.from('edge-backup-mp3')),
+    };
+    const mockAzure: AzureTtsEngine = {
+      synthesizeMp3: vi.fn(async () => Buffer.from('azure-official-mp3')),
+    };
+
+    const service = new DubbingService(mockEdge, mockGoogle, mockAzure);
+    const azureRes = await service.synthesizeText({
+      text: 'Xin chào từ Azure',
+      voice: 'hoaimy_natural',
+      azureKey: 'test-key-only',
+      azureRegion: 'southeastasia',
+      allowFallback: false,
+    });
+
+    expect(azureRes.provider).toBe('azure');
+    expect(azureRes.buffer.toString()).toBe('azure-official-mp3');
+    expect(mockAzure.synthesizeMp3).toHaveBeenCalledTimes(1);
+    expect(mockEdge.synthesizeMp3).not.toHaveBeenCalled();
+
+    // If Azure fails transiently, fall through to Edge-TTS (same Hoài My voice, never Chị Google)
+    const failingAzure: AzureTtsEngine = {
+      synthesizeMp3: vi.fn().mockRejectedValue(new Error('Azure timeout')),
+    };
+    const fallbackService = new DubbingService(
+      mockEdge,
+      mockGoogle,
+      failingAzure,
+    );
+    const edgeRes = await fallbackService.synthesizeText({
+      text: 'Dự phòng Edge giữ đúng giọng',
+      voice: 'hoaimy_natural',
+      azureKey: 'test-key-only',
+      azureRegion: 'southeastasia',
+      allowFallback: false,
+    });
+    expect(edgeRes.provider).toBe('edge');
+    expect(edgeRes.buffer.toString()).toBe('edge-backup-mp3');
   });
 });

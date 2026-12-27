@@ -272,8 +272,26 @@ async function decodeBlobDurationMs(blob: Blob): Promise<number> {
 }
 
 function normalizeProvider(raw: string): StoredDubbingProvider {
-  if (raw === 'google' || raw === 'google-fallback') return raw;
+  if (raw === 'azure' || raw === 'google' || raw === 'google-fallback') {
+    return raw;
+  }
   return 'edge';
+}
+
+/**
+ * Checks whether a cached/returned TTS provider belongs to the exact requested voice family:
+ * - Chị Google (`google_vi_female`) -> strictly `'google'`
+ * - Hoài My / Nam Minh -> strictly Microsoft Neural (`'azure'` or `'edge'`), never Chị Google
+ */
+export function isMatchingDubbingProvider(
+  provider: StoredDubbingProvider | undefined,
+  voiceId: string,
+): boolean {
+  if (!provider) return false;
+  if (voiceId === 'google_vi_female') {
+    return provider === 'google';
+  }
+  return provider === 'azure' || provider === 'edge';
 }
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -314,13 +332,10 @@ export async function synthesizeProjectDubbing(params: {
 }> {
   const { cues, config, existingClips, signal, onProgress } = params;
   const isGoogleVoice = config.voiceId === 'google_vi_female';
-  const expectedProvider: StoredDubbingProvider = isGoogleVoice
-    ? 'google'
-    : 'edge';
 
-  // Microsoft Edge-TTS drops connections when burst concurrently; keep Edge strictly
-  // serialized (1) while free Google TTS handles 3 parallel lines effortlessly.
-  const defaultConcurrency = isGoogleVoice ? 3 : 1;
+  // Azure Speech handles 2 concurrent calls smoothly (and backend auto-serializes Edge-TTS
+  // if Azure is not configured), while free Google TTS handles 3 parallel lines effortlessly.
+  const defaultConcurrency = isGoogleVoice ? 3 : 2;
   const concurrency = Math.max(
     1,
     Math.min(4, params.concurrency ?? defaultConcurrency),
@@ -345,7 +360,7 @@ export async function synthesizeProjectDubbing(params: {
       cached &&
       cached.hash === hash &&
       cached.blob.size > 0 &&
-      cached.provider === expectedProvider
+      isMatchingDubbingProvider(cached.provider, config.voiceId)
     ) {
       nextClips[cue.id] = cached;
     } else {
@@ -376,9 +391,9 @@ export async function synthesizeProjectDubbing(params: {
         signal,
       );
     const provider = normalizeProvider(rawProvider);
-    if (provider !== expectedProvider) {
+    if (!isMatchingDubbingProvider(provider, config.voiceId)) {
       throw new Error(
-        `Unexpected voice provider "${provider}" (expected "${expectedProvider}").`,
+        `Unexpected voice provider "${provider}" for voice "${config.voiceId}".`,
       );
     }
     const durationMs = await decodeBlobDurationMs(blob);
@@ -462,8 +477,6 @@ export async function synthesizeSingleCueDubbing(params: {
   if (!text) {
     throw new Error('Dòng phụ đề này chưa có lời thoại tiếng Việt.');
   }
-  const expectedProvider: StoredDubbingProvider =
-    params.config.voiceId === 'google_vi_female' ? 'google' : 'edge';
 
   const hash = computeDubbingCueHash(
     text,
@@ -483,9 +496,9 @@ export async function synthesizeSingleCueDubbing(params: {
       params.signal,
     );
   const provider = normalizeProvider(rawProvider);
-  if (provider !== expectedProvider) {
+  if (!isMatchingDubbingProvider(provider, params.config.voiceId)) {
     throw new Error(
-      `Giọng trả về không khớp (${provider} ≠ ${expectedProvider}). Hãy thử lại để giữ đồng nhất 1 giọng.`,
+      `Giọng trả về không khớp (${provider}). Hãy thử lại để giữ đồng nhất 1 giọng.`,
     );
   }
   const durationMs = await decodeBlobDurationMs(blob);

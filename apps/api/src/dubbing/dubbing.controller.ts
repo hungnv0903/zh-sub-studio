@@ -3,12 +3,14 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Post,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiHeader,
   ApiOperation,
   ApiProduces,
   ApiProperty,
@@ -81,10 +83,25 @@ export class DubbingController {
 
   @Post('synthesize')
   @ApiOperation({
-    summary: 'Tổng hợp 1 câu tiếng Việt thành file MP3 (trả về binary audio/mpeg)',
+    summary: 'Tổng hợp 1 câu tiếng Việt thành file MP3 (ưu tiên Azure Speech F0 nếu cấu hình, tự dự phòng Edge-TTS)',
+  })
+  @ApiHeader({
+    name: 'x-azure-speech-key',
+    required: false,
+    description: 'BYOK Microsoft Azure Speech API key (tùy chọn)',
+  })
+  @ApiHeader({
+    name: 'x-azure-speech-region',
+    required: false,
+    description: 'Azure Speech region, VD: southeastasia (tùy chọn)',
   })
   @ApiProduces('audio/mpeg')
-  async synthesize(@Body() dto: SynthesizeDto, @Res() res: Response) {
+  async synthesize(
+    @Body() dto: SynthesizeDto,
+    @Headers('x-azure-speech-key') azureKey: string | undefined,
+    @Headers('x-azure-speech-region') azureRegion: string | undefined,
+    @Res() res: Response,
+  ) {
     try {
       const result = await this.dubbingService.synthesizeText({
         text: dto.text,
@@ -92,6 +109,8 @@ export class DubbingController {
         ratePercent: dto.ratePercent,
         pitchHz: dto.pitchHz,
         allowFallback: dto.allowFallback,
+        azureKey,
+        azureRegion,
       });
       res.setHeader('Content-Type', result.mimeType);
       res.setHeader('X-Dubbing-Voice', result.voice);

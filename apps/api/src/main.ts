@@ -54,7 +54,13 @@ async function bootstrap(): Promise<void> {
       }
       callback(new Error(`Origin "${origin}" is not allowed by CORS.`));
     },
-    exposedHeaders: ['X-Dubbing-Voice', 'X-Dubbing-Preset', 'X-Dubbing-Provider'],
+    exposedHeaders: [
+      'X-Dubbing-Voice',
+      'X-Dubbing-Preset',
+      'X-Dubbing-Provider',
+      'Content-Length',
+      'Content-Disposition',
+    ],
   });
   app.useGlobalPipes(
     new ValidationPipe({

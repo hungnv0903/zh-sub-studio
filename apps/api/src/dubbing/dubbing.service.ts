@@ -1,10 +1,12 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
 export const TTS_ENGINE = Symbol('TTS_ENGINE');
 export const GOOGLE_TTS_ENGINE = Symbol('GOOGLE_TTS_ENGINE');
+export const AZURE_TTS_ENGINE = Symbol('AZURE_TTS_ENGINE');
 
-export type DubbingProvider = 'edge' | 'google' | 'google-fallback';
+export type DubbingProvider = 'azure' | 'edge' | 'google' | 'google-fallback';
 
 export interface DubbingVoice {
   id: string;
@@ -89,6 +91,96 @@ export interface TtsEngine {
 export interface GoogleTtsEngine {
   synthesizeMp3(text: string): Promise<Buffer>;
 }
+
+export interface AzureTtsCredentials {
+  key: string;
+  region: string;
+}
+
+export interface AzureTtsEngine {
+  synthesizeMp3(
+    text: string,
+    options: TtsSynthesizeOptions,
+    credentials: AzureTtsCredentials,
+  ): Promise<Buffer>;
+}
+
+class AzureHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly retryAfterMs: number | null,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AzureHttpError';
+  }
+}
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function buildAzureSsml(
+  text: string,
+  options: TtsSynthesizeOptions,
+): string {
+  const safeText = escapeXml(text);
+  const safeVoice = escapeXml(options.voice);
+  const safeRate = escapeXml(options.rate);
+  const safePitch = escapeXml(options.pitch);
+  return `<speak version='1.0' xml:lang='vi-VN'><voice xml:lang='vi-VN' name='${safeVoice}'><prosody rate='${safeRate}' pitch='${safePitch}'>${safeText}</prosody></voice></speak>`;
+}
+
+const defaultAzureTtsEngine: AzureTtsEngine = {
+  synthesizeMp3: async (text, options, credentials) => {
+    const region = credentials.region
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '');
+    if (!region) {
+      throw new AzureHttpError(400, null, 'Azure Speech region is invalid.');
+    }
+    const endpoint = `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`;
+    const ssml = buildAzureSsml(text, options);
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Ocp-Apim-Subscription-Key': credentials.key.trim(),
+        'Content-Type': 'application/ssml+xml',
+        'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+        'User-Agent': 'BuSub-Studio/1.0',
+      },
+      body: ssml,
+      signal: AbortSignal.timeout(20_000),
+    });
+
+    if (!response.ok) {
+      const retryHeader = response.headers.get('retry-after');
+      const retrySec = retryHeader ? Number(retryHeader) : Number.NaN;
+      const retryAfterMs =
+        Number.isFinite(retrySec) && retrySec > 0
+          ? Math.min(10_000, Math.round(retrySec * 1000))
+          : null;
+      throw new AzureHttpError(
+        response.status,
+        retryAfterMs,
+        `Azure Speech HTTP ${response.status}`,
+      );
+    }
+
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.length === 0) {
+      throw new Error('Azure Speech returned empty audio buffer.');
+    }
+    return buf;
+  },
+};
 
 /**
  * Splits long Vietnamese text into <=180-character chunks at punctuation or
@@ -214,19 +306,49 @@ function resolveVoicePreset(requested?: string): DubbingVoice {
 export class DubbingService {
   private readonly edgeEngine: TtsEngine;
   private readonly googleEngine: GoogleTtsEngine;
+  private readonly azureEngine: AzureTtsEngine;
+  private readonly configService?: ConfigService;
   private readonly isCustomEdgeEngine: boolean;
+  private readonly isCustomAzureEngine: boolean;
   private edgeQueueTail: Promise<unknown> = Promise.resolve();
   private lastEdgeCallAt = 0;
   private edgeConsecutiveFailures = 0;
   private edgeCooldownUntil = 0;
+  private azureQuotaBlockedUntil = 0;
 
   constructor(
     @Optional() @Inject(TTS_ENGINE) edgeEngine?: TtsEngine,
     @Optional() @Inject(GOOGLE_TTS_ENGINE) googleEngine?: GoogleTtsEngine,
+    @Optional() @Inject(AZURE_TTS_ENGINE) azureEngine?: AzureTtsEngine,
+    @Optional() configService?: ConfigService,
   ) {
     this.isCustomEdgeEngine = Boolean(edgeEngine);
+    this.isCustomAzureEngine = Boolean(azureEngine);
     this.edgeEngine = edgeEngine ?? defaultEdgeTtsEngine;
     this.googleEngine = googleEngine ?? defaultGoogleTtsEngine;
+    this.azureEngine = azureEngine ?? defaultAzureTtsEngine;
+    this.configService = configService;
+  }
+
+  private resolveAzureCredentials(overrides?: {
+    azureKey?: string;
+    azureRegion?: string;
+  }): AzureTtsCredentials | null {
+    const byokKey = overrides?.azureKey?.trim();
+    const envKey =
+      this.configService?.get<string>('AZURE_SPEECH_KEY')?.trim() ||
+      (this.isCustomEdgeEngine && !this.isCustomAzureEngine
+        ? ''
+        : process.env.AZURE_SPEECH_KEY?.trim() || '');
+    const key = byokKey || envKey;
+    if (!key) return null;
+
+    const region =
+      overrides?.azureRegion?.trim() ||
+      this.configService?.get<string>('AZURE_SPEECH_REGION')?.trim() ||
+      process.env.AZURE_SPEECH_REGION?.trim() ||
+      'southeastasia';
+    return { key, region };
   }
 
   listVoices(): DubbingVoice[] {
@@ -263,6 +385,8 @@ export class DubbingService {
     ratePercent?: number;
     pitchHz?: number;
     allowFallback?: boolean;
+    azureKey?: string;
+    azureRegion?: string;
   }): Promise<{
     buffer: Buffer;
     mimeType: string;
@@ -301,6 +425,59 @@ export class DubbingService {
       rate: normalizeRate(effectiveRate),
       pitch: normalizePitch(effectivePitch),
     };
+
+    // Official Microsoft Azure Speech REST API (same vi-VN-HoaiMyNeural / NamMinhNeural voice,
+    // 500k free chars/month on Free F0 tier, dramatically more reliable than Edge WebSocket)
+    const azureCreds = this.resolveAzureCredentials({
+      azureKey: params.azureKey,
+      azureRegion: params.azureRegion,
+    });
+    const canTryAzure =
+      Boolean(azureCreds) &&
+      (Boolean(params.azureKey?.trim()) ||
+        Date.now() >= this.azureQuotaBlockedUntil);
+
+    if (azureCreds && canTryAzure) {
+      const azureRetryDelays = this.isCustomAzureEngine
+        ? [10, 10, 10]
+        : [1_200, 2_500, 4_500];
+
+      for (let attempt = 0; attempt <= azureRetryDelays.length; attempt++) {
+        try {
+          const buffer = await this.azureEngine.synthesizeMp3(
+            cleanText,
+            options,
+            azureCreds,
+          );
+          this.azureQuotaBlockedUntil = 0;
+          return {
+            buffer,
+            mimeType: 'audio/mpeg',
+            voice: preset.edgeVoice,
+            presetId: preset.id,
+            provider: 'azure',
+          };
+        } catch (err: unknown) {
+          const status = err instanceof AzureHttpError ? err.status : null;
+          // 401/403 means invalid key or 500k Free F0 monthly quota reached -> fall through to Edge-TTS (same voice)
+          if (status === 401 || status === 403) {
+            if (!params.azureKey?.trim()) {
+              this.azureQuotaBlockedUntil = Date.now() + 5 * 60_000;
+            }
+            break;
+          }
+          const delay =
+            (err instanceof AzureHttpError && err.retryAfterMs) ||
+            azureRetryDelays[attempt];
+          if (delay !== undefined && attempt < azureRetryDelays.length) {
+            await new Promise((r) => setTimeout(r, delay));
+            continue;
+          }
+          // Transient Azure failure -> gracefully fall through to Edge-TTS (identical Microsoft neural voice)
+          break;
+        }
+      }
+    }
 
     const allowFallback = params.allowFallback !== false;
 
