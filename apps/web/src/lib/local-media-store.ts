@@ -37,6 +37,8 @@ export interface StoredExportCache {
   isSample: boolean;
   engine: 'hybrid' | 'ffmpeg';
   quality: 'high' | 'balanced';
+  resolution?: 'original' | '720p';
+  fpsMode?: 'auto30' | 'source';
   filename: string;
 }
 

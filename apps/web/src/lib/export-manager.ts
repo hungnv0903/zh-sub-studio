@@ -19,9 +19,14 @@ import {
   type VideoEditConfig,
 } from './subtitle-style';
 import {
-  exportVideoWithWebCodecs,
+  exportVideoFastHybrid,
   isAbortError,
+  terminateWarmExportWorker,
 } from './webcodecs-exporter';
+import type {
+  ExportFpsMode,
+  ExportResolutionPreset,
+} from './export-render-helpers';
 import type { SubtitleCue } from './types';
 
 const CORE_BASE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd';
@@ -90,6 +95,8 @@ export interface ExportJobInput {
   startSignature: string;
   engine: 'hybrid' | 'ffmpeg';
   quality: 'high' | 'balanced';
+  resolution?: ExportResolutionPreset;
+  fpsMode?: ExportFpsMode;
   isSample: boolean;
   videoFile: File;
   logoFile: File | null;
@@ -114,10 +121,14 @@ export interface ActiveExportJob {
   projectTitle: string;
   engine: 'hybrid' | 'ffmpeg';
   quality: 'high' | 'balanced';
+  resolution: ExportResolutionPreset;
+  fpsMode: ExportFpsMode;
   isSample: boolean;
   startSignature: string;
   progress: number;
   stage: string;
+  fps?: number;
+  etaSeconds?: number;
   startedAt: number;
 }
 
@@ -258,6 +269,7 @@ export const useExportManagerStore = create<ExportManagerState>((set, get) => ({
 
     activeAbortController?.abort();
     activeAbortController = null;
+    terminateWarmExportWorker();
 
     // Immediately terminate ffmpeg.wasm worker if it is mid-exec so RAM & CPU are freed
     if (ffmpegInUse && sharedExportFfmpeg) {
@@ -303,6 +315,10 @@ export const useExportManagerStore = create<ExportManagerState>((set, get) => ({
     const controller = new AbortController();
     activeAbortController = controller;
 
+    const resolvedResolution: ExportResolutionPreset =
+      snapshot.resolution ?? 'original';
+    const resolvedFpsMode: ExportFpsMode = snapshot.fpsMode ?? 'auto30';
+
     // Clear previous error for this project when starting a fresh run
     const prevError = get().lastError;
     set({
@@ -313,12 +329,14 @@ export const useExportManagerStore = create<ExportManagerState>((set, get) => ({
         projectTitle: snapshot.projectTitle,
         engine: snapshot.engine,
         quality: snapshot.quality,
+        resolution: resolvedResolution,
+        fpsMode: resolvedFpsMode,
         isSample: snapshot.isSample,
         startSignature: snapshot.startSignature,
-        progress: 5,
+        progress: 3,
         stage:
           snapshot.engine === 'hybrid'
-            ? 'Đang khởi động WebCodecs GPU...'
+            ? 'Đang khởi động GPU Worker (WebCodecs)...'
             : 'Đang khởi tạo ffmpeg.wasm trên trình duyệt...',
         startedAt: Date.now(),
       },
@@ -329,11 +347,26 @@ export const useExportManagerStore = create<ExportManagerState>((set, get) => ({
     const isStillCurrent = () =>
       get().activeJob?.jobId === jobId && !controller.signal.aborted;
 
-    const updateProgress = (progress: number, stage: string) => {
+    const updateProgress = (
+      progress: number,
+      stage: string,
+      telemetry?: { fps?: number; etaSeconds?: number },
+    ) => {
       if (!isStillCurrent()) return;
       set((state) =>
         state.activeJob?.jobId === jobId
-          ? { activeJob: { ...state.activeJob, progress, stage } }
+          ? {
+              activeJob: {
+                ...state.activeJob,
+                progress,
+                stage,
+                fps: telemetry?.fps ?? state.activeJob.fps,
+                etaSeconds:
+                  telemetry?.etaSeconds !== undefined
+                    ? telemetry.etaSeconds
+                    : state.activeJob.etaSeconds,
+              },
+            }
           : state,
       );
     };
@@ -347,6 +380,8 @@ export const useExportManagerStore = create<ExportManagerState>((set, get) => ({
         isSample: snapshot.isSample,
         engine: snapshot.engine,
         quality: snapshot.quality,
+        resolution: resolvedResolution,
+        fpsMode: resolvedFpsMode,
         filename: snapshot.filename,
       });
 
@@ -418,35 +453,48 @@ export const useExportManagerStore = create<ExportManagerState>((set, get) => ({
 
       if (snapshot.engine === 'hybrid') {
         try {
-          const videoOnlyBlob = await exportVideoWithWebCodecs({
+          const fastResult = await exportVideoFastHybrid({
             videoFile: snapshot.videoFile,
             logoFile: snapshot.logoFile,
+            dubbingBlob: includeDubbing ? snapshot.dubbingBlob : null,
+            dubbingConfig: includeDubbing ? snapshot.dubbingConfig : undefined,
+            duckedIntervals: includeDubbing
+              ? snapshot.duckedIntervals
+              : undefined,
             cues: snapshot.cues,
             style: snapshot.style,
             blurBox: snapshot.blurBox,
             videoEdit: effectiveVideoEdit,
             overlay: snapshot.overlay,
             quality: snapshot.quality,
+            resolution: resolvedResolution,
+            fpsMode: resolvedFpsMode,
             signal: controller.signal,
-            onProgress: (pct, msg) => {
-              const skipMux = effectiveVideoEdit.muted && !includeDubbing;
-              const scaled = skipMux ? pct : Math.round(pct * 0.82);
-              updateProgress(Math.max(5, scaled), msg);
+            onProgress: (p) => {
+              updateProgress(Math.max(3, p.percent), p.stage, {
+                fps: p.fps,
+                etaSeconds: p.etaSeconds,
+              });
             },
           });
 
           if (!isStillCurrent()) return;
 
-          if (effectiveVideoEdit.muted && !includeDubbing) {
-            await finishWithBlob(videoOnlyBlob);
+          // Single-pass Worker export already muxed audio (or video is muted) — skip ffmpeg.wasm completely!
+          if (
+            fastResult.audioIncluded ||
+            (effectiveVideoEdit.muted && !includeDubbing)
+          ) {
+            await finishWithBlob(fastResult.blob);
             return;
           }
 
+          const videoOnlyBlob = fastResult.blob;
           const finalBlob = await runWithFfmpegLock(
             'video-export-mux',
             async () => {
               updateProgress(
-                86,
+                90,
                 includeDubbing
                   ? 'Đang trộn giọng lồng tiếng AI (-c:v copy)...'
                   : 'Đang ghép âm thanh gốc siêu tốc (-c:v copy)...',
@@ -460,17 +508,25 @@ export const useExportManagerStore = create<ExportManagerState>((set, get) => ({
               const origInputName = `hybrid_orig.${inputExt}`;
               const dubInputName = 'hybrid_dub.wav';
               const outputName = 'hybrid_out.mp4';
-              const tempFiles = [videoOnlyName, origInputName, outputName];
+              const needsOrigVideo = !(
+                includeDubbing &&
+                (effectiveVideoEdit.muted ||
+                  snapshot.dubbingConfig?.audioMode === 'replace')
+              );
+              const tempFiles = [videoOnlyName, outputName];
 
               try {
                 await ffmpeg.writeFile(
                   videoOnlyName,
                   await fetchFile(videoOnlyBlob),
                 );
-                await ffmpeg.writeFile(
-                  origInputName,
-                  await fetchFile(snapshot.videoFile),
-                );
+                if (needsOrigVideo) {
+                  tempFiles.push(origInputName);
+                  await ffmpeg.writeFile(
+                    origInputName,
+                    await fetchFile(snapshot.videoFile),
+                  );
+                }
                 if (includeDubbing && snapshot.dubbingBlob) {
                   tempFiles.push(dubInputName);
                   await ffmpeg.writeFile(

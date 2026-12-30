@@ -43,6 +43,11 @@ import {
   type VideoEditConfig,
 } from '@/lib/subtitle-style';
 import {
+  resolveExportDimensions,
+  type ExportFpsMode,
+  type ExportResolutionPreset,
+} from '@/lib/export-render-helpers';
+import {
   isWebCodecsSupported,
   resolveTargetBitrate,
 } from '@/lib/webcodecs-exporter';
@@ -83,6 +88,14 @@ const YOUTUBE_TONE_OPTIONS: Array<{ id: YoutubeTone; label: string }> = [
   { id: 'educational', label: 'Kiến thức' },
   { id: 'entertainment', label: 'Giải trí' },
 ];
+
+function formatEta(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds));
+  if (safe < 60) return `${safe}s`;
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return `${mins}p ${String(rem).padStart(2, '0')}s`;
+}
 
 /**
  * Deterministic compact 64-bit hash (dual FNV-1a) for detecting any edit to
@@ -131,6 +144,8 @@ export function VideoBurnInDialog({
     webCodecsOk ? 'hybrid' : 'ffmpeg',
   );
   const [quality, setQuality] = useState<'high' | 'balanced'>('high');
+  const [resolution, setResolution] = useState<ExportResolutionPreset>('original');
+  const [fpsMode, setFpsMode] = useState<ExportFpsMode>('auto30');
   const [localError, setLocalError] = useState<string | null>(null);
   const [cachedExport, setCachedExport] = useState<StoredExportCache | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
@@ -151,6 +166,8 @@ export function VideoBurnInDialog({
   const running = isRunningThisProject;
   const stage = isRunningThisProject ? activeJob.stage : '';
   const progress = isRunningThisProject ? activeJob.progress : 0;
+  const exportFps = isRunningThisProject ? activeJob.fps : undefined;
+  const exportEtaSeconds = isRunningThisProject ? activeJob.etaSeconds : undefined;
   const error =
     localError ||
     (lastExportError?.cacheProjectKey === cacheProjectKey
@@ -362,6 +379,8 @@ export function VideoBurnInDialog({
           stored.engine === 'hybrid' && !webCodecsOk ? 'ffmpeg' : stored.engine,
         );
         setQuality(stored.quality);
+        setResolution(stored.resolution ?? 'original');
+        setFpsMode(stored.fpsMode ?? 'auto30');
       }
     });
 
@@ -385,6 +404,14 @@ export function VideoBurnInDialog({
     };
   }, [cachedExport?.blob]);
 
+  const canDownscale720p = Math.min(outDims.width, outDims.height) > 720;
+  const effectiveDims =
+    engine === 'hybrid'
+      ? resolveExportDimensions(outDims, canDownscale720p ? resolution : 'original')
+      : outDims;
+  const effectiveResolution: ExportResolutionPreset =
+    engine === 'hybrid' && canDownscale720p ? resolution : 'original';
+
   const hasCachedExport = Boolean(cachedExport && outputUrl);
   const isProjectUnchanged = Boolean(
     cachedExport && cachedExport.signature === currentProjectSignature,
@@ -392,7 +419,10 @@ export function VideoBurnInDialog({
   const isSameSettingsAsCached = Boolean(
     cachedExport &&
       cachedExport.engine === engine &&
-      (engine === 'ffmpeg' || cachedExport.quality === quality),
+      (engine === 'ffmpeg' ||
+        (cachedExport.quality === quality &&
+          (cachedExport.resolution ?? 'original') === effectiveResolution &&
+          (cachedExport.fpsMode ?? 'auto30') === fpsMode)),
   );
   const isUpToDateFullExport =
     hasCachedExport &&
@@ -407,7 +437,12 @@ export function VideoBurnInDialog({
   const hasProjectChangesSinceExport = hasCachedExport && !isProjectUnchanged;
 
   const targetMbps = (
-    resolveTargetBitrate(outDims.width, outDims.height, 30, quality) / 1_000_000
+    resolveTargetBitrate(
+      effectiveDims.width,
+      effectiveDims.height,
+      fpsMode === 'source' ? 60 : 30,
+      quality,
+    ) / 1_000_000
   ).toFixed(1);
 
   const handleClose = (next: boolean) => {
@@ -433,6 +468,8 @@ export function VideoBurnInDialog({
       startSignature: currentProjectSignature,
       engine,
       quality,
+      resolution: effectiveResolution,
+      fpsMode,
       isSample: sample10s,
       videoFile,
       logoFile,
@@ -549,7 +586,7 @@ export function VideoBurnInDialog({
             <div>
               <strong className="text-on-surface">Độ phân giải:</strong>{' '}
               <span className="font-mono text-primary">
-                {outDims.width}×{outDims.height} ({videoEdit.aspectRatio})
+                {effectiveDims.width}×{effectiveDims.height} ({videoEdit.aspectRatio})
               </span>
             </div>
             <div>
@@ -599,7 +636,7 @@ export function VideoBurnInDialog({
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-on-surface-variant leading-snug">
-                  WebCodecs GPU mã hóa hình sắc nét ({targetMbps} Mbps) + ghép âm thanh gốc tức thì. Nhanh 5–10×.
+                  WebCodecs GPU Worker giải mã &amp; mã hóa tuần tự ({targetMbps} Mbps) + ghép tiếng 1 lượt. Nhanh vượt trội cho cả video ngắn &amp; dài.
                 </p>
               </button>
 
@@ -627,33 +664,97 @@ export function VideoBurnInDialog({
           </div>
 
           {engine === 'hybrid' ? (
-            <div className="flex items-center justify-between rounded-xl bg-surface-container px-3 py-2">
-              <span className="text-on-surface-variant">Chất lượng hình ảnh</span>
-              <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-surface-low">
-                <button
-                  type="button"
-                  disabled={running}
-                  onClick={() => setQuality('high')}
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
-                    quality === 'high'
-                      ? 'bg-primary text-primary-foreground'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Cao ({(resolveTargetBitrate(outDims.width, outDims.height, 30, 'high') / 1_000_000).toFixed(1)} Mbps)
-                </button>
-                <button
-                  type="button"
-                  disabled={running}
-                  onClick={() => setQuality('balanced')}
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
-                    quality === 'balanced'
-                      ? 'bg-primary text-primary-foreground'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Cân bằng ({(resolveTargetBitrate(outDims.width, outDims.height, 30, 'balanced') / 1_000_000).toFixed(1)} Mbps)
-                </button>
+            <div className="space-y-2 rounded-xl bg-surface-container p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-on-surface-variant">Chất lượng hình ảnh</span>
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-surface-low">
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setQuality('high')}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                      quality === 'high'
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    Cao ({(resolveTargetBitrate(effectiveDims.width, effectiveDims.height, fpsMode === 'source' ? 60 : 30, 'high') / 1_000_000).toFixed(1)} Mbps)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setQuality('balanced')}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                      quality === 'balanced'
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    Cân bằng ({(resolveTargetBitrate(effectiveDims.width, effectiveDims.height, fpsMode === 'source' ? 60 : 30, 'balanced') / 1_000_000).toFixed(1)} Mbps)
+                  </button>
+                </div>
+              </div>
+
+              {canDownscale720p ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-on-surface-variant">Độ phân giải</span>
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-surface-low">
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => setResolution('original')}
+                      className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                        resolution === 'original'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-on-surface-variant hover:text-on-surface'
+                      }`}
+                    >
+                      Gốc ({outDims.width}×{outDims.height})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => setResolution('720p')}
+                      className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                        resolution === '720p'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-on-surface-variant hover:text-on-surface'
+                      }`}
+                    >
+                      720p Nhanh
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-on-surface-variant">Khung hình</span>
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-surface-low">
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setFpsMode('auto30')}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                      fpsMode === 'auto30'
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    Tối đa 30 fps
+                  </button>
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setFpsMode('source')}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                      fpsMode === 'source'
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    Giữ nguyên gốc
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
@@ -683,8 +784,16 @@ export function VideoBurnInDialog({
                   {progress}%
                 </span>
               </div>
+              {exportFps && exportFps > 0 ? (
+                <div className="flex items-center justify-between text-[10px] font-mono text-primary/90">
+                  <span>Tốc độ: {exportFps} fps</span>
+                  {typeof exportEtaSeconds === 'number' && exportEtaSeconds > 0 ? (
+                    <span>Còn khoảng ~{formatEta(exportEtaSeconds)}</span>
+                  ) : null}
+                </div>
+              ) : null}
               <p className="text-[10px] text-on-surface-variant leading-relaxed">
-                Bạn có thể bấm <strong>Ẩn xuống nền</strong> hoặc dấu <strong>×</strong> để sửa tiếp hoặc mở dự án khác — bản xuất đang dùng snapshot cố định lúc bắt đầu nên không bị ảnh hưởng.
+                Bạn có thể bấm <strong>Ẩn xuống nền</strong> hoặc dấu <strong>×</strong> để sửa tiếp hoặc mở dự án khác — chạy trong Worker riêng nên không giảm tốc khi chuyển tab.
               </p>
             </div>
           ) : null}
@@ -735,7 +844,7 @@ export function VideoBurnInDialog({
                 </span>
                 <span className="font-mono text-[10px] text-on-surface-variant">
                   {cachedExport.engine === 'hybrid'
-                    ? `Hybrid · ${cachedExport.quality === 'high' ? 'Cao' : 'Cân bằng'}`
+                    ? `Hybrid · ${cachedExport.quality === 'high' ? 'Cao' : 'Cân bằng'}${cachedExport.resolution === '720p' ? ' · 720p' : ''}`
                     : 'ffmpeg.wasm'}{' '}
                   · {(cachedExport.size / (1024 * 1024)).toFixed(1)} MB
                 </span>

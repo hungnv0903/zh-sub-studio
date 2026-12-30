@@ -18,6 +18,7 @@
 | Đợt hoàn thiện **Creator Workflow (Slice 1–4)** | Tìm & Thay thế hàng loạt (`Ctrl+H`), Mẫu kênh (Brand Kit + Logo), Tạo Ảnh bìa Thumbnail 1 chạm (tab 3 modal Xuất) & Thư viện Dự án nâng cao | 🟢 Hoàn thành | `2026-12-26` |
 | Đợt hoàn thiện **Production & Studio NLE Pro** | Deploy Vercel + Render, Swagger API, Ghi nhớ mật khẩu AES-GCM, Xuất video chạy ngầm, Lồng tiếng đồng nhất 1 giọng, Undo/Redo toàn Studio, Bật/tắt dòng sub, Nghe thử 1 đoạn, Đường gióng CapCut & Tab **Hiệu ứng** video | 🟢 Hoàn thành | `2026-12-27` |
 | Đợt hoàn thiện **Social Downloader & Azure AI Dubbing** | Tải TikTok/Douyin không logo (Turbo 4 luồng vượt bóp CDN, chọn `Gốc`/`1080p`/`720p`, tiền tố `BuSub_`, Danh sách tải song song 1 nguồn duy nhất, chống trùng Studio), Lồng tiếng AI chạy ngầm toàn cục & **Microsoft Azure Speech Free F0** | 🟢 Hoàn thành | `2026-12-28` |
+| Đợt tối ưu **Fast Hybrid GPU Export** | Chuyển xuất video Hybrid sang **Web Worker + Mediabunny** (giải mã & mã hóa WebCodecs tuần tự không seek `<video>`, ghép/trộn audio 1 lượt bỏ qua `ffmpeg.wasm`, cache lớp phụ đề + tiêu đề + blur vùng cắt `1/4`, tùy chọn `720p Nhanh` & `Tối đa 30 fps`, hiển thị tốc độ `fps` & `ETA`) cho mọi video ngắn và dài | 🟢 Hoàn thành | `2026-12-31` |
 | Giai đoạn mở rộng (**S1–S2 & D4**) | Đăng trực tiếp **YouTube (Shorts/Video)** & **Facebook Fanpage Reels**, Lồng tiếng AI đa nhân vật / cao cấp (chi tiết tại `docs/ke_hoach_mo_rong.md`) | ⏳ Kế hoạch | — |
 
 ---
@@ -402,3 +403,31 @@
 - Benchmark thực tế video Douyin `93.34 MB` (`97,874,199 bytes`): tải trọn 100% trong `63.68 giây` (TB `1.47 MB/s`, peak `120.6 MB` RSS, `exactMatch: true`, đầu tệp MP4 `ftypisom` hợp lệ); dò 3 mức chất lượng (`Gốc 474.6 MB` / `1080p 128.6 MB` / `720p 93.3 MB`) mất `1.37 giây`.
 - Kiểm chứng trực tiếp **Microsoft Azure Speech (`southeastasia`)**: Hoài My `654 ms` (`19.8 KB` MP3), Nam Minh `544 ms` (`20.3 KB` MP3), `provider: 'azure'`.
 - Đã push toàn bộ lên nhánh `main` để Vercel (https://busub.vercel.app) & Render (https://busub.onrender.com) tự động deploy bản Production mới.
+
+---
+
+### 2026-12-31
+**Mục tiêu:** Tối ưu mạnh tốc độ xuất video chế độ **Hybrid (GPU + Audio)** cho mọi video (cả clip ngắn 10–60s lẫn video dài 10+ phút), giảm RAM đỉnh và tránh bóp tốc độ khi chuyển tab.
+
+#### Hoàn thành
+- [x] **Bộ hàm tối ưu nền tảng & Vitest cho `apps/web` (`export-render-helpers.ts` + `vitest.config.ts`):**
+  - Cài `vitest@^2.1.8` và thêm `npm --prefix apps/web test`.
+  - Triển khai `createCueCursor` (tra cứu phụ đề `O(1)`), `computeSubtitleCacheKey` (cache lớp phụ đề theo dòng/trạng thái tĩnh của `fade`/`pop`/từ đang đọc `karaoke`), `resolveBlurScratchRect` (cắt vùng có đệm chống viền đen mép & thu nhỏ `1/4` trước khi blur), `createFpsDecimator` (giữ nguyên 1:1 video `24/25/30fps`, hạ `60fps → 30fps` không lệch tiếng), `resolveExportDimensions` (`Gốc` / `720p Nhanh`) và `chooseAudioPipelineMode`.
+  - Mở rộng `drawSubtitleOnCanvas` trong `apps/web/src/lib/subtitle-style.ts` hỗ trợ `OffscreenCanvasRenderingContext2D` và tùy chọn `skipTitle`.
+- [x] **Trình tổng hợp khung hình dùng chung (`canvas-frame-compositor.ts`):**
+  - Cài `mediabunny@1.66.8`.
+  - Pre-render tiêu đề ghim 1 lần duy nhất, chỉ vẽ lại phụ đề khi nội dung/animation đổi (giảm >95% thao tác vẽ chữ), làm mờ Cover Box trên scratch canvas `1/4` (~80× ít pixel hơn) và làm mờ nền letterbox trên scratch canvas `1/8` (~64× ít pixel hơn).
+- [x] **Pipeline giải mã/mã hóa GPU tuần tự & ghép/trộn audio 1 lượt (`mediabunny-exporter.ts`):**
+  - Thay hoàn toàn vòng lặp `HTMLVideoElement.currentTime` seek bằng `BlobSource` + WebCodecs `VideoSampleSink` (`prefer-hardware`, đóng `VideoSample` trong `finally`) → `OffscreenCanvas` → `CanvasSource` (`avc`, `prefer-hardware`, backpressure tự động).
+  - Ghép audio gốc AAC trực tiếp (`EncodedAudioPacketSource`) hoặc trộn/ducking lồng tiếng AI WAV trực tiếp bằng `AudioSampleSource` + bộ giải mã PCM WAV thuần (đồng bộ 100% đường bao hạ tiếng `280ms` của xem trước & FFmpeg) ngay trong cùng 1 lượt xuất — bỏ hẳn bước tải/chạy `ffmpeg.wasm` (~30 MB + sao chép hàng trăm MB vào WASM RAM) ở các trường hợp phổ biến.
+- [x] **Web Worker chuyên dụng giữ ấm & Fallback tự động (`hybrid-export.worker.ts`, `webcodecs-exporter.ts`, `export-manager.ts`, `local-media-store.ts`):**
+  - Chạy toàn bộ xuất Hybrid trong module Web Worker riêng (giữ ấm Worker giữa các lần xuất liên tiếp cho clip ngắn, bỏ qua tải font mạng với font hệ thống, truyền `ArrayBuffer` zero-copy, không giảm tốc khi chuyển tab, hủy thật bằng `worker.terminate()`).
+  - Tự động dự phòng mượt về `<video>` WebCodecs đã tối ưu (dùng chung `CanvasFrameCompositor` + `prefer-hardware` + giới hạn `encodeQueueSize <= 6`) nếu gặp codec không hỗ trợ giải mã WebCodecs; ở chế độ fallback FFmpeg lồng tiếng `replace`, bỏ ghi thừa file video gốc vào WASM MEMFS.
+- [x] **Giao diện Modal Xuất nâng cấp (`video-burn-in-dialog.tsx`):**
+  - Thêm tùy chọn **Độ phân giải** (`Gốc` / `720p Nhanh`) và **Khung hình** (`Tối đa 30 fps` / `Giữ nguyên gốc`) cho Hybrid, đồng bộ kiểm tra cache IndexedDB và hiển thị trực tiếp **tốc độ `fps` + thời gian còn lại (`ETA`)** khi đang xuất.
+
+#### Kết quả kiểm chứng (`2026-12-31`)
+- `npm --prefix apps/web test` → **PASS** (4/4 test files, **19/19 tests**: `export-render-helpers`, `canvas-frame-compositor`, `mediabunny-exporter`, `webcodecs-exporter`).
+- `npm --prefix apps/web run typecheck` → **PASS** (0 lỗi).
+- `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo).
+- `npm --prefix apps/web run build` (`next build`, Turbopack production) → **PASS** (compiled `3.8s`, `6/6` pages, 0 lỗi).

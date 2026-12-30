@@ -548,13 +548,14 @@ function wrapSubtitleLines(
 }
 
 export function drawSubtitleOnCanvas(
-  ctx: CanvasRenderingContext2D,
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   text: string,
   canvasWidth: number,
   canvasHeight: number,
   style: SubtitleStyle,
   overlay?: OverlayConfig,
   cueProgress: number = 0.5,
+  options?: { skipTitle?: boolean },
 ): void {
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
   if (canvasWidth <= 0 || canvasHeight <= 0) {
@@ -562,7 +563,7 @@ export function drawSubtitleOnCanvas(
   }
 
   // Optional pinned header title
-  if (overlay && overlay.titleText.trim().length > 0) {
+  if (!options?.skipTitle && overlay && overlay.titleText.trim().length > 0) {
     const titleFontSize = Math.max(12, Math.round(canvasHeight * 0.042));
     ctx.save();
     ctx.font = `700 ${titleFontSize}px ${style.fontFamily}, "Segoe UI", Arial, sans-serif`;

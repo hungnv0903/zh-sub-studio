@@ -1,16 +1,56 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
+import { createCanvasFrameCompositor } from './canvas-frame-compositor';
 import {
-  buildVideoCssFilter,
-  drawSubtitleOnCanvas,
-  hexToRgba,
+  resolveExportDimensions,
+  resolveTargetBitrate,
+  type ExportFpsMode,
+  type ExportResolutionPreset,
+} from './export-render-helpers';
+import type {
+  HybridWorkerRequest,
+  HybridWorkerResponse,
+} from './hybrid-export.worker';
+import {
+  estimateExportTelemetry,
+  MediabunnyUnsupportedCodecError,
+  type FastExportProgress,
+} from './mediabunny-exporter';
+import {
   resolveOutputDimensions,
   type BlurBoxConfig,
+  type DubbingConfig,
+  type FfmpegDuckedInterval,
   type OverlayConfig,
   type SubtitleStyle,
   type VideoEditConfig,
 } from './subtitle-style';
-import { findActiveCue } from './subtitle-time';
 import type { SubtitleCue } from './types';
+
+export { resolveTargetBitrate };
+
+export interface FastHybridExportResult {
+  blob: Blob;
+  audioIncluded: boolean;
+  avgFps?: number;
+}
+
+export interface FastHybridExportParams {
+  videoFile: File;
+  logoFile?: File | null;
+  dubbingBlob?: Blob | null;
+  dubbingConfig?: DubbingConfig;
+  duckedIntervals?: FfmpegDuckedInterval[];
+  cues: SubtitleCue[];
+  style: SubtitleStyle;
+  blurBox: BlurBoxConfig;
+  videoEdit: VideoEditConfig;
+  overlay: OverlayConfig;
+  quality?: 'high' | 'balanced';
+  resolution?: ExportResolutionPreset;
+  fpsMode?: ExportFpsMode;
+  signal?: AbortSignal;
+  onProgress?: (progress: FastExportProgress) => void;
+}
 
 export function isWebCodecsSupported(): boolean {
   return (
@@ -20,22 +60,13 @@ export function isWebCodecsSupported(): boolean {
   );
 }
 
-export function resolveTargetBitrate(
-  width: number,
-  height: number,
-  fps: number = 30,
-  quality: 'high' | 'balanced' = 'high',
-): number {
-  const pixels = width * height;
-  let baseBitrate = 3_500_000;
-  if (pixels >= 1_800_000) {
-    baseBitrate = 9_000_000; // 1080p / 1080x1920 crisp creator quality
-  } else if (pixels >= 850_000) {
-    baseBitrate = 5_500_000; // 720p / 720x1280
-  }
-  const fpsFactor = fps > 30 ? Math.min(1.5, fps / 30) : 1;
-  const qualityFactor = quality === 'balanced' ? 0.72 : 1;
-  return Math.min(16_000_000, Math.round(baseBitrate * fpsFactor * qualityFactor));
+export function isFastWorkerHybridSupported(): boolean {
+  return (
+    isWebCodecsSupported() &&
+    typeof window.VideoDecoder !== 'undefined' &&
+    typeof window.Worker !== 'undefined' &&
+    typeof window.OffscreenCanvas !== 'undefined'
+  );
 }
 
 export function isAbortError(err: unknown): boolean {
@@ -49,6 +80,210 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new DOMException('Đã hủy xuất video.', 'AbortError');
   }
+}
+
+/**
+ * Executes the fast Mediabunny GPU decode/encode path first and automatically
+ * falls back to the optimized HTMLVideoElement WebCodecs path only when the
+ * source container/codec is unsupported by WebCodecs VideoDecoder.
+ */
+export async function runWithHybridFallback<T>(
+  primary: () => Promise<T>,
+  fallback: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await primary();
+  } catch (err: unknown) {
+    if (isAbortError(err) || signal?.aborted) {
+      throw err;
+    }
+    if (err instanceof MediabunnyUnsupportedCodecError) {
+      return await fallback();
+    }
+    throw err;
+  }
+}
+
+// Reusable warm module Worker so consecutive short-video exports avoid Worker boot latency
+let warmExportWorker: Worker | null = null;
+let workerRunSeq = 0;
+
+export function terminateWarmExportWorker(): void {
+  if (warmExportWorker) {
+    try {
+      warmExportWorker.terminate();
+    } catch {
+      // Ignore worker terminate error
+    }
+    warmExportWorker = null;
+  }
+}
+
+function getOrCreateWarmWorker(): Worker {
+  if (!warmExportWorker) {
+    warmExportWorker = new Worker(
+      new URL('./hybrid-export.worker.ts', import.meta.url),
+      { type: 'module' },
+    );
+  }
+  return warmExportWorker;
+}
+
+async function runInHybridWorker(
+  params: FastHybridExportParams,
+): Promise<FastHybridExportResult> {
+  throwIfAborted(params.signal);
+
+  const worker = getOrCreateWarmWorker();
+  workerRunSeq += 1;
+  const runId = workerRunSeq;
+
+  return new Promise<FastHybridExportResult>((resolve, reject) => {
+    const cleanup = () => {
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onWorkerError);
+      params.signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      cleanup();
+      try {
+        const cancelMsg: HybridWorkerRequest = { type: 'cancel', runId };
+        worker.postMessage(cancelMsg);
+      } catch {
+        // Ignore postMessage failure during cancel
+      }
+      // Terminate immediately to release GPU decoder/encoder VRAM & RAM on long videos
+      terminateWarmExportWorker();
+      reject(new DOMException('Đã hủy xuất video.', 'AbortError'));
+    };
+
+    const onWorkerError = (event: ErrorEvent) => {
+      cleanup();
+      terminateWarmExportWorker();
+      reject(
+        new MediabunnyUnsupportedCodecError(
+          event.message || 'Web Worker xuất video gặp lỗi khởi tạo.',
+        ),
+      );
+    };
+
+    const onMessage = (event: MessageEvent<HybridWorkerResponse>) => {
+      const msg = event.data;
+      if (!msg || msg.runId !== runId) return;
+
+      if (msg.type === 'progress') {
+        params.onProgress?.({
+          percent: msg.percent,
+          stage: msg.stage,
+          fps: msg.fps,
+          etaSeconds: msg.etaSeconds,
+        });
+        return;
+      }
+
+      if (msg.type === 'done') {
+        cleanup();
+        resolve({
+          blob: new Blob([msg.buffer], { type: 'video/mp4' }),
+          audioIncluded: msg.audioIncluded,
+          avgFps: msg.avgFps,
+        });
+        return;
+      }
+
+      if (msg.type === 'error') {
+        cleanup();
+        if (msg.aborted) {
+          terminateWarmExportWorker();
+          reject(new DOMException('Đã hủy xuất video.', 'AbortError'));
+          return;
+        }
+        if (msg.unsupportedCodec) {
+          reject(new MediabunnyUnsupportedCodecError(msg.message));
+          return;
+        }
+        reject(new Error(msg.message));
+      }
+    };
+
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onWorkerError);
+    params.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const fontUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/fonts/BeVietnamPro-Bold.ttf`
+        : undefined;
+
+    const startMsg: HybridWorkerRequest = {
+      type: 'start',
+      payload: {
+        runId,
+        videoFile: params.videoFile,
+        logoFile: params.logoFile ?? null,
+        dubbingBlob: params.dubbingBlob ?? null,
+        dubbingConfig: params.dubbingConfig,
+        duckedIntervals: params.duckedIntervals,
+        cues: params.cues,
+        style: params.style,
+        blurBox: params.blurBox,
+        videoEdit: params.videoEdit,
+        overlay: params.overlay,
+        quality: params.quality ?? 'high',
+        resolution: params.resolution ?? 'original',
+        fpsMode: params.fpsMode ?? 'auto30',
+        fontUrl,
+      },
+    };
+    worker.postMessage(startMsg);
+  });
+}
+
+/**
+ * Primary fast Hybrid exporter for all video lengths (short & long):
+ * Runs sequential GPU VideoDecoder + OffscreenCanvas + GPU VideoEncoder + single-pass
+ * audio inside a warm Web Worker, falling back automatically to the optimized
+ * HTMLVideoElement WebCodecs exporter if the input codec/container isn't supported.
+ */
+export async function exportVideoFastHybrid(
+  params: FastHybridExportParams,
+): Promise<FastHybridExportResult> {
+  if (!isWebCodecsSupported()) {
+    throw new Error(
+      'Trình duyệt hiện tại không hỗ trợ WebCodecs VideoEncoder. Hãy dùng chế độ ffmpeg.wasm.',
+    );
+  }
+
+  const runFallback = async (): Promise<FastHybridExportResult> => {
+    const blob = await exportVideoWithWebCodecs({
+      videoFile: params.videoFile,
+      logoFile: params.logoFile,
+      cues: params.cues,
+      style: params.style,
+      blurBox: params.blurBox,
+      videoEdit: params.videoEdit,
+      overlay: params.overlay,
+      quality: params.quality,
+      resolution: params.resolution,
+      signal: params.signal,
+      onProgress: (percent, stage, fps, etaSeconds) => {
+        params.onProgress?.({ percent, stage, fps, etaSeconds });
+      },
+    });
+    return { blob, audioIncluded: false };
+  };
+
+  if (!isFastWorkerHybridSupported()) {
+    return runFallback();
+  }
+
+  return runWithHybridFallback(
+    () => runInHybridWorker(params),
+    runFallback,
+    params.signal,
+  );
 }
 
 async function seekVideo(
@@ -100,6 +335,10 @@ async function loadImage(file: File): Promise<HTMLImageElement> {
   }
 }
 
+/**
+ * Fallback WebCodecs exporter using `<video>` seeking + shared CanvasFrameCompositor
+ * (cropped blur + cached subtitles + hardwareAcceleration + encodeQueueSize backpressure).
+ */
 export async function exportVideoWithWebCodecs(params: {
   videoFile: File;
   logoFile?: File | null;
@@ -110,8 +349,14 @@ export async function exportVideoWithWebCodecs(params: {
   overlay: OverlayConfig;
   fps?: number;
   quality?: 'high' | 'balanced';
+  resolution?: ExportResolutionPreset;
   signal?: AbortSignal;
-  onProgress?: (percent: number, stage: string) => void;
+  onProgress?: (
+    percent: number,
+    stage: string,
+    fps?: number,
+    etaSeconds?: number,
+  ) => void;
 }): Promise<Blob> {
   if (!isWebCodecsSupported()) {
     throw new Error(
@@ -133,7 +378,7 @@ export async function exportVideoWithWebCodecs(params: {
 
   try {
     throwIfAborted(params.signal);
-    params.onProgress?.(5, 'Đang đọc metadata video...');
+    params.onProgress?.(5, 'Đang đọc metadata video (chế độ tương thích)...');
     await new Promise<void>((resolve, reject) => {
       const onMeta = () => {
         cleanup();
@@ -157,35 +402,50 @@ export async function exportVideoWithWebCodecs(params: {
       params.signal?.addEventListener('abort', onAbort, { once: true });
     });
 
-    const outDims = resolveOutputDimensions(
+    const baseDims = resolveOutputDimensions(
       video.videoWidth || 1280,
       video.videoHeight || 720,
       params.videoEdit.aspectRatio,
     );
+    const outDims = resolveExportDimensions(
+      baseDims,
+      params.resolution ?? 'original',
+    );
     const width = outDims.width % 2 === 0 ? outDims.width : outDims.width + 1;
-    const height = outDims.height % 2 === 0 ? outDims.height : outDims.height + 1;
+    const height =
+      outDims.height % 2 === 0 ? outDims.height : outDims.height + 1;
 
     const startSec = Math.max(0, params.videoEdit.trimStartMs / 1000);
     const endSec = Math.min(
       video.duration || 0,
-      params.videoEdit.trimEndMs !== null && params.videoEdit.trimEndMs > params.videoEdit.trimStartMs
+      params.videoEdit.trimEndMs !== null &&
+        params.videoEdit.trimEndMs > params.videoEdit.trimStartMs
         ? params.videoEdit.trimEndMs / 1000
         : video.duration || 0,
     );
     const durationSec = Math.max(0.2, endSec - startSec);
     const totalFrames = Math.max(1, Math.floor(durationSec * fps));
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Không khởi tạo được Canvas 2D.');
-
-    const subCanvas = document.createElement('canvas');
-    subCanvas.width = width;
-    subCanvas.height = height;
-    const subCtx = subCanvas.getContext('2d');
-    if (!subCtx) throw new Error('Không khởi tạo được Subtitle Canvas 2D.');
+    const compositor = createCanvasFrameCompositor({
+      width,
+      height,
+      srcWidth: video.videoWidth || width,
+      srcHeight: video.videoHeight || height,
+      cues: params.cues,
+      style: params.style,
+      blurBox: params.blurBox,
+      videoEdit: params.videoEdit,
+      overlay: params.overlay,
+      logoImage: logoImg,
+      startSec,
+      endSec,
+      createCanvas: (w, h) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        return c;
+      },
+    });
 
     const target = new ArrayBufferTarget();
     const muxer = new Muxer({
@@ -238,7 +498,12 @@ export async function exportVideoWithWebCodecs(params: {
               },
             );
           } else {
-            muxer.addVideoChunkRaw(data, chunk.type, safeTimestamp, safeDuration);
+            muxer.addVideoChunkRaw(
+              data,
+              chunk.type,
+              safeTimestamp,
+              safeDuration,
+            );
           }
         } catch (err: unknown) {
           encoderError =
@@ -263,24 +528,32 @@ export async function exportVideoWithWebCodecs(params: {
       'avc1.420028',
       'avc1.42E01F',
     ];
+    const hwPreferences: Array<HardwareAcceleration> = [
+      'prefer-hardware',
+      'no-preference',
+    ];
     let chosenConfig: VideoEncoderConfig | null = null;
-    for (const codec of candidateCodecs) {
-      const candidate: VideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        bitrate: targetBitrate,
-        framerate: fps,
-      };
-      try {
-        const support = await VideoEncoder.isConfigSupported(candidate);
-        if (support.supported) {
-          chosenConfig = support.config ?? candidate;
-          break;
+    for (const hardwareAcceleration of hwPreferences) {
+      for (const codec of candidateCodecs) {
+        const candidate: VideoEncoderConfig = {
+          codec,
+          width,
+          height,
+          bitrate: targetBitrate,
+          framerate: fps,
+          hardwareAcceleration,
+        };
+        try {
+          const support = await VideoEncoder.isConfigSupported(candidate);
+          if (support.supported) {
+            chosenConfig = support.config ?? candidate;
+            break;
+          }
+        } catch {
+          // Try next profile
         }
-      } catch {
-        // Try next profile
       }
+      if (chosenConfig) break;
     }
 
     if (!chosenConfig) {
@@ -291,178 +564,28 @@ export async function exportVideoWithWebCodecs(params: {
 
     encoder.configure(chosenConfig);
 
-    const srcW = video.videoWidth || width;
-    const srcH = video.videoHeight || height;
-    const srcRatio = srcW / srcH;
-    const dstRatio = width / height;
-    let drawW = width;
-    let drawH = height;
-    let drawX = 0;
-    let drawY = 0;
-    if (srcRatio > dstRatio) {
-      drawW = width;
-      drawH = width / srcRatio;
-      drawY = (height - drawH) / 2;
-    } else {
-      drawH = height;
-      drawW = height * srcRatio;
-      drawX = (width - drawW) / 2;
-    }
-
-    // Light Creator Video Polish parameters (100% Preview–Export parity)
-    const videoZoom = Math.min(1.35, Math.max(1, params.videoEdit.zoom ?? 1));
-    const flipH = Boolean(params.videoEdit.flipHorizontal);
-    const colorFilter = buildVideoCssFilter(params.videoEdit);
-    const useBlurredBg =
-      params.videoEdit.backgroundMode === 'blur' &&
-      params.videoEdit.aspectRatio !== 'original' &&
-      (drawX > 1 || drawY > 1);
-    const useFadeInOut = Boolean(params.videoEdit.fadeInOut);
-
-    // Cover rect for blurred background fill
-    let coverW = width;
-    let coverH = height;
-    let coverX = 0;
-    let coverY = 0;
-    if (srcRatio > dstRatio) {
-      coverH = height;
-      coverW = height * srcRatio;
-      coverX = (width - coverW) / 2;
-    } else {
-      coverW = width;
-      coverH = width / srcRatio;
-      coverY = (height - coverH) / 2;
-    }
-
-    // Crop source rect inside original video when zoomed > 1.0
-    const cropW = srcW / videoZoom;
-    const cropH = srcH / videoZoom;
-    const cropX = (srcW - cropW) / 2;
-    const cropY = (srcH - cropH) / 2;
-
-    const drawPolishedVideo = (extraFilter?: string) => {
-      const combinedFilter = [
-        colorFilter !== 'none' ? colorFilter : '',
-        extraFilter ?? '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-
-      ctx.save();
-      if (combinedFilter) {
-        ctx.filter = combinedFilter;
-      }
-      if (flipH) {
-        ctx.translate(width, 0);
-        ctx.scale(-1, 1);
-      }
-      ctx.drawImage(video, cropX, cropY, cropW, cropH, drawX, drawY, drawW, drawH);
-      ctx.restore();
-    };
+    const startWallMs = performance.now();
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       throwIfAborted(params.signal);
       const currentSec = startSec + frameIdx / fps;
-      const currentMs = currentSec * 1000;
       await seekVideo(video, currentSec, params.signal);
       throwIfAborted(params.signal);
 
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, width, height);
-
-      // Optional CapCut-style blurred video background fill (replaces black letterbox bars)
-      if (useBlurredBg) {
-        const bgFilter = [
-          colorFilter !== 'none' ? colorFilter : '',
-          'blur(24px)',
-          'brightness(0.75)',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        ctx.save();
-        ctx.filter = bgFilter;
-        if (flipH) {
-          ctx.translate(width, 0);
-          ctx.scale(-1, 1);
-        }
-        ctx.drawImage(video, cropX, cropY, cropW, cropH, coverX, coverY, coverW, coverH);
-        ctx.restore();
-      }
-
-      // Main video frame (with flip, zoom & color filter)
-      drawPolishedVideo();
-
-      // Cover Box (Blur or Solid)
-      if (params.blurBox.enabled) {
-        const bx = params.blurBox.x * width;
-        const by = params.blurBox.y * height;
-        const bw = params.blurBox.width * width;
-        const bh = params.blurBox.height * height;
-
-        if (params.blurBox.mode === 'solid') {
-          ctx.fillStyle = hexToRgba(
-            params.blurBox.solidColor,
-            params.blurBox.solidOpacity,
-          );
-          ctx.fillRect(bx, by, bw, bh);
-        } else {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(bx, by, bw, bh);
-          ctx.clip();
-          drawPolishedVideo(`blur(${params.blurBox.blurStrength}px)`);
-          ctx.restore();
-        }
-      }
-
-      // Optional Logo Watermark
-      if (logoImg) {
-        const lw = width * params.overlay.logoScale;
-        const lh = lw * (logoImg.height / Math.max(1, logoImg.width));
-        const lx = params.overlay.logoX * width - lw / 2;
-        const ly = params.overlay.logoY * height - lh / 2;
-        ctx.save();
-        ctx.globalAlpha = params.overlay.logoOpacity;
-        ctx.drawImage(logoImg, lx, ly, lw, lh);
-        ctx.restore();
-      }
-
-      // Subtitle + Title using exact shared Canvas renderer
-      const activeCue = findActiveCue(params.cues, currentMs);
-      const text = activeCue ? activeCue.vi?.trim() || activeCue.zh : '';
-      const progress = activeCue
-        ? Math.min(
-            1,
-            Math.max(
-              0,
-              (currentMs - activeCue.startMs) /
-                Math.max(1, activeCue.endMs - activeCue.startMs),
-            ),
-          )
-        : 0.5;
-      drawSubtitleOnCanvas(
-        subCtx,
-        text,
-        width,
-        height,
-        params.style,
-        params.overlay,
-        progress,
+      compositor.renderFrame(
+        (ctx, cx, cy, cw, ch, dx, dy, dw, dh) => {
+          ctx.drawImage(video, cx, cy, cw, ch, dx, dy, dw, dh);
+        },
+        currentSec,
       );
-      ctx.drawImage(subCanvas, 0, 0);
 
-      // Optional 0.5s Fade-in / Fade-out overlay
-      if (useFadeInOut && durationSec > 0.6) {
-        const elapsedSec = currentSec - startSec;
-        const remainSec = endSec - currentSec;
-        const fadeFactor = Math.min(1, elapsedSec / 0.5, remainSec / 0.5);
-        if (fadeFactor < 0.999) {
-          ctx.fillStyle = `rgba(0,0,0,${(1 - Math.max(0, fadeFactor)).toFixed(3)})`;
-          ctx.fillRect(0, 0, width, height);
-        }
+      // Backpressure guard so long videos do not queue excessive VideoFrames in RAM
+      while (encoder.encodeQueueSize > 6) {
+        throwIfAborted(params.signal);
+        await new Promise((r) => setTimeout(r, 4));
       }
 
-      const videoFrame = new VideoFrame(canvas, {
+      const videoFrame = new VideoFrame(compositor.canvas, {
         timestamp: Math.round((frameIdx * 1_000_000) / fps),
         duration: frameDurationUs,
       });
@@ -474,10 +597,21 @@ export async function exportVideoWithWebCodecs(params: {
       }
 
       if (frameIdx % 5 === 0 || frameIdx === totalFrames - 1) {
-        const pct = Math.min(98, Math.round(((frameIdx + 1) / totalFrames) * 95) + 5);
+        const pct = Math.min(
+          98,
+          Math.round(((frameIdx + 1) / totalFrames) * 95) + 5,
+        );
+        const telemetry = estimateExportTelemetry({
+          processedFrames: frameIdx + 1,
+          elapsedMs: Math.max(1, performance.now() - startWallMs),
+          currentRelSec: currentSec - startSec,
+          durationSec,
+        });
         params.onProgress?.(
           pct,
           `WebCodecs đang mã hóa (${frameIdx + 1}/${totalFrames} frame)...`,
+          telemetry.fps,
+          telemetry.etaSeconds,
         );
       }
     }
