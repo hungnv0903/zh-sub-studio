@@ -54,13 +54,13 @@
   - `export function chooseAudioPipelineMode(input: { muted: boolean; volume: number; includeDubbing: boolean; dubbingAudioMode?: DubbingConfig['audioMode']; sourceHasAudio: boolean; sourceAudioCodec: string | null; canEncodeAac: boolean }): AudioPipelineDecision`
   - Updated `drawSubtitleOnCanvas(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, text: string, canvasWidth: number, canvasHeight: number, style: SubtitleStyle, overlay?: OverlayConfig, cueProgress?: number, options?: { skipTitle?: boolean }): void` in `apps/web/src/lib/subtitle-style.ts`.
 
-- [ ] **Step 1: Add `vitest` to `apps/web` and create `apps/web/vitest.config.ts`**
+- [x] **Step 1: Add `vitest` to `apps/web` and create `apps/web/vitest.config.ts`**
 
 Run: `npm --prefix apps/web install -D vitest`
 Add `"test": "vitest run"` to `scripts` in `apps/web/package.json`.
 Create `apps/web/vitest.config.ts` targeting `src/**/*.test.ts` with `environment: 'node'`.
 
-- [ ] **Step 2: Write the failing unit tests in `apps/web/src/lib/export-render-helpers.test.ts`**
+- [x] **Step 2: Write the failing unit tests in `apps/web/src/lib/export-render-helpers.test.ts`**
 
 ```ts
 import { describe, expect, it } from 'vitest';
@@ -205,12 +205,12 @@ describe('chooseAudioPipelineMode', () => {
 });
 ```
 
-- [ ] **Step 3: Run test to verify it fails**
+- [x] **Step 3: Run test to verify it fails**
 
 Run: `npm --prefix apps/web test`
 Expected: FAIL with module `./export-render-helpers` not found.
 
-- [ ] **Step 4: Implement `apps/web/src/lib/export-render-helpers.ts` and widen `drawSubtitleOnCanvas` in `apps/web/src/lib/subtitle-style.ts`**
+- [x] **Step 4: Implement `apps/web/src/lib/export-render-helpers.ts` and widen `drawSubtitleOnCanvas` in `apps/web/src/lib/subtitle-style.ts`**
 
 - Implement the 6 exported pure functions in `apps/web/src/lib/export-render-helpers.ts`:
   - `createCueCursor`: pre-filters `!cue.disabled`, tracks `index` pointer, resets to `0` if `currentMs < lastMs`.
@@ -221,12 +221,12 @@ Expected: FAIL with module `./export-render-helpers` not found.
   - `chooseAudioPipelineMode`: returns `'none'` if `(!includeDubbing && (muted || !sourceHasAudio))`; `'mediabunny-passthrough'` if `!includeDubbing && !muted && Math.abs(volume - 1) <= 0.01 && sourceHasAudio && sourceAudioCodec === 'aac'`; `'mediabunny-encode'` if `canEncodeAac`; otherwise `'ffmpeg-fallback'` with `needsOriginalVideoInFfmpeg: !(includeDubbing && (muted || dubbingAudioMode === 'replace'))`.
 - In `apps/web/src/lib/subtitle-style.ts`, widen `drawSubtitleOnCanvas` first parameter from `CanvasRenderingContext2D` to `CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D` and add optional `options?: { skipTitle?: boolean }` that skips the pinned title block when `options?.skipTitle` is `true`.
 
-- [ ] **Step 5: Run tests and typecheck**
+- [x] **Step 5: Run tests and typecheck**
 
 Run: `npm --prefix apps/web test` and `npm --prefix apps/web run typecheck`
 Expected: PASS (all tests in `export-render-helpers.test.ts` pass, 0 TS errors).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add apps/web/package.json apps/web/package-lock.json apps/web/vitest.config.ts apps/web/src/lib/export-render-helpers.ts apps/web/src/lib/export-render-helpers.test.ts apps/web/src/lib/subtitle-style.ts
@@ -251,24 +251,24 @@ git commit -m "feat(web): add vitest and pure export optimization primitives"
   - `export interface CompositorStats { framesDrawn: number; subtitleRenders: number; subtitleCacheHits: number }`
   - `export function createCanvasFrameCompositor(params: { width: number; height: number; srcWidth: number; srcHeight: number; cues: SubtitleCue[]; style: SubtitleStyle; blurBox: BlurBoxConfig; videoEdit: VideoEditConfig; overlay: OverlayConfig; logoImage: ImageBitmap | HTMLImageElement | null; startSec: number; endSec: number; createCanvas: (w: number, h: number) => AnyCanvas }): { canvas: AnyCanvas; renderFrame(drawSource: FrameDrawCallback, currentSec: number): void; getStats(): CompositorStats }`
 
-- [ ] **Step 1: Install `mediabunny` in `apps/web`**
+- [x] **Step 1: Install `mediabunny` in `apps/web`**
 
 Run: `npm --prefix apps/web install mediabunny`
 Expected: `mediabunny` added to `apps/web/package.json` dependencies with 0 errors.
 
-- [ ] **Step 2: Write the failing tests in `apps/web/src/lib/canvas-frame-compositor.test.ts`**
+- [x] **Step 2: Write the failing tests in `apps/web/src/lib/canvas-frame-compositor.test.ts`**
 
 Write tests using a lightweight mock canvas/context factory (no DOM required):
 1. `caches subtitle layer across static frames and skips subtitle draw when no cue is active`: render 10 frames within cue #1 (1.1s–2.0s) and 5 frames with no cue (0.1s–0.5s); assert `stats.framesDrawn === 15`, `stats.subtitleRenders === 1`, `stats.subtitleCacheHits === 9`.
 2. `uses cropped downscale scratch canvas for Cover Box blur instead of full-frame blur`: render 1 frame with `blurBox.enabled = true, mode = 'blur'`; assert scratch canvas dimensions are `< width` and `< height` (approx `1/4` scale) and main canvas `filter` never receives full-frame `blur(${blurStrength}px)`.
 3. `pre-renders pinned title once and reuses it across frames`: render 5 frames with `overlay.titleText = 'Tập 1'`; assert `titleCanvas` `fillText` runs once, not 5 times.
 
-- [ ] **Step 3: Run test to verify it fails**
+- [x] **Step 3: Run test to verify it fails**
 
 Run: `npm --prefix apps/web test`
 Expected: FAIL with module `./canvas-frame-compositor` not found.
 
-- [ ] **Step 4: Implement `createCanvasFrameCompositor` in `apps/web/src/lib/canvas-frame-compositor.ts`**
+- [x] **Step 4: Implement `createCanvasFrameCompositor` in `apps/web/src/lib/canvas-frame-compositor.ts`**
 
 - Allocate main canvas (`{ alpha: false, desynchronized: true }` via `getContext('2d', ...)`), `subCanvas` (`width × height`), optional `titleCanvas` (pre-rendered ONCE if `overlay.titleText.trim()` is non-empty), optional `blurScratchCanvas` (sized from `resolveBlurScratchRect(..., 4)`), and optional `bgBlurScratchCanvas` (sized at `1/8` of `width × height` when `backgroundMode === 'blur' && aspectRatio !== 'original'`).
 - On `renderFrame(drawSource, currentSec)`:
@@ -283,12 +283,12 @@ Expected: FAIL with module `./canvas-frame-compositor` not found.
   7. Look up `activeCue = cueCursor.getActiveCue(currentSec * 1000)` and `cacheKey = computeSubtitleCacheKey(...)`. Re-run `drawSubtitleOnCanvas(subCtx, ..., { skipTitle: true })` ONLY when `cacheKey !== lastCacheKey`; draw `subCanvas` onto main canvas only when `cacheKey !== null`.
   8. Apply optional `fadeInOut` 0.5s alpha black rect.
 
-- [ ] **Step 5: Run tests and typecheck**
+- [x] **Step 5: Run tests and typecheck**
 
 Run: `npm --prefix apps/web test` and `npm --prefix apps/web run typecheck`
 Expected: PASS (0 failures, 0 TS errors).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add apps/web/package.json apps/web/package-lock.json apps/web/src/lib/canvas-frame-compositor.ts apps/web/src/lib/canvas-frame-compositor.test.ts
@@ -314,7 +314,7 @@ git commit -m "feat(web): install mediabunny and add cached CanvasFrameComposito
   - `export async function decodeWavToMonoOrStereoPcm(wavBuffer: ArrayBuffer): Promise<{ sampleRate: number; channels: Float32Array[]; length: number }>` (pure RIFF/PCM16 WAV parser so Worker does NOT need `OfflineAudioContext` / `AudioContext`!)
   - `export async function exportVideoWithMediabunny(params: MediabunnyExportParams): Promise<FastExportResult>`
 
-- [ ] **Step 1: Write the failing tests in `apps/web/src/lib/mediabunny-exporter.test.ts`**
+- [x] **Step 1: Write the failing tests in `apps/web/src/lib/mediabunny-exporter.test.ts`**
 
 Test:
 1. `computeDuckedGainAtSec` matches smooth 280 ms linear ramp before/during/after intervals, applies `trimStartMs` shift, and merges overlapping intervals without dropping below `duckedVolume`.
@@ -322,12 +322,12 @@ Test:
 3. `estimateExportTelemetry` computes FPS and remaining ETA accurately and guards against `elapsedMs === 0` or `currentRelSec >= durationSec`.
 4. `exportVideoWithMediabunny` closes every yielded `VideoSample` in `finally` when aborted mid-stream (via injectable sink/factory or unit-tested helper `iterateSamplesSafely`).
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npm --prefix apps/web test`
 Expected: FAIL with module `./mediabunny-exporter` not found.
 
-- [ ] **Step 3: Implement `apps/web/src/lib/mediabunny-exporter.ts`**
+- [x] **Step 3: Implement `apps/web/src/lib/mediabunny-exporter.ts`**
 
 - Implement pure helpers (`computeDuckedGainAtSec`, `decodeWavToMonoOrStereoPcm`, `estimateExportTelemetry`, `iterateSamplesSafely`) cleanly without DOM dependencies so the entire file runs in a Web Worker.
 - Implement `exportVideoWithMediabunny`:
@@ -348,12 +348,12 @@ Expected: FAIL with module `./mediabunny-exporter` not found.
   8. Stream audio packets (`mediabunny-passthrough`) or mix/encode audio chunks (`mediabunny-encode`) within `[startSec, endSec]`, shifting timestamps by `-startSec` and clamping to `durationSec`.
   9. `await output.finalize()`, dispose `input`, return `{ buffer: target.buffer, audioIncluded, encodedFrames, avgFps }`.
 
-- [ ] **Step 4: Run tests and typecheck**
+- [x] **Step 4: Run tests and typecheck**
 
 Run: `npm --prefix apps/web test` and `npm --prefix apps/web run typecheck`
 Expected: PASS (0 failures, 0 TS errors).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/web/src/lib/mediabunny-exporter.ts apps/web/src/lib/mediabunny-exporter.test.ts
@@ -377,19 +377,19 @@ git commit -m "feat(web): add sequential WebCodecs Mediabunny exporter with sing
   - `export async function exportVideoFastHybrid(params: FastHybridExportParams): Promise<FastHybridExportResult>` in `apps/web/src/lib/webcodecs-exporter.ts`.
   - Upgraded fallback `exportVideoWithWebCodecs` using `createCanvasFrameCompositor`, `hardwareAcceleration: 'prefer-hardware'`, and `encoder.encodeQueueSize <= 6` backpressure.
 
-- [ ] **Step 1: Write the failing tests in `apps/web/src/lib/webcodecs-exporter.test.ts`**
+- [x] **Step 1: Write the failing tests in `apps/web/src/lib/webcodecs-exporter.test.ts`**
 
 Test:
 1. `runWithHybridFallback` falls back to secondary runner when primary throws `MediabunnyUnsupportedCodecError`.
 2. `runWithHybridFallback` does NOT fall back when primary throws `AbortError` (rethrows abort immediately).
 3. `resolveTargetBitrate` scales down accurately when exporting at `720p` vs `1080p` and `balanced` vs `high`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npm --prefix apps/web test`
 Expected: FAIL with `runWithHybridFallback` not exported.
 
-- [ ] **Step 3: Create `apps/web/src/lib/hybrid-export.worker.ts` and update `apps/web/src/lib/webcodecs-exporter.ts`**
+- [x] **Step 3: Create `apps/web/src/lib/hybrid-export.worker.ts` and update `apps/web/src/lib/webcodecs-exporter.ts`**
 
 - In `apps/web/src/lib/hybrid-export.worker.ts`:
   - Listen for `'start'` message containing `{ videoFile, logoFile, dubbingBlob, dubbingConfig, duckedIntervals, cues, style, blurBox, videoEdit, overlay, quality, resolution, fpsMode, fontUrl }`.
@@ -404,12 +404,12 @@ Expected: FAIL with `runWithHybridFallback` not exported.
     - If worker reports `unsupportedCodec: true` (or worker unavailable), seamlessly falls back to `exportVideoWithWebCodecs(...)` returning `{ blob, audioIncluded: false }`.
   - Upgrade `exportVideoWithWebCodecs` fallback to use `createCanvasFrameCompositor`, `resolveExportDimensions`, `hardwareAcceleration: 'prefer-hardware'` (with `'no-preference'` fallback), and backpressure (`while (encoder.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 4))`).
 
-- [ ] **Step 4: Run tests and typecheck**
+- [x] **Step 4: Run tests and typecheck**
 
 Run: `npm --prefix apps/web test` and `npm --prefix apps/web run typecheck`
 Expected: PASS (0 failures, 0 TS errors).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add apps/web/src/lib/hybrid-export.worker.ts apps/web/src/lib/webcodecs-exporter.ts apps/web/src/lib/webcodecs-exporter.test.ts
@@ -431,11 +431,11 @@ git commit -m "feat(web): run fast hybrid Mediabunny export inside dedicated Web
   - Extended `ExportJobInput` with `resolution: ExportResolutionPreset; fpsMode: ExportFpsMode`.
   - Extended `ActiveExportJob` with `resolution: ExportResolutionPreset; fpsMode: ExportFpsMode; fps?: number; etaSeconds?: number`.
 
-- [ ] **Step 1: Update `StoredExportCache` in `apps/web/src/lib/local-media-store.ts`**
+- [x] **Step 1: Update `StoredExportCache` in `apps/web/src/lib/local-media-store.ts`**
 
 Add optional fields `resolution?: 'original' | '720p'` and `fpsMode?: 'auto30' | 'source'` to `StoredExportCache` and accept them in `saveExportCacheForProject`.
 
-- [ ] **Step 2: Update `apps/web/src/lib/export-manager.ts`**
+- [x] **Step 2: Update `apps/web/src/lib/export-manager.ts`**
 
 - Add `resolution` & `fpsMode` to `ExportJobInput` and `ActiveExportJob`, plus optional `fps?: number` and `etaSeconds?: number` to `ActiveExportJob` (updated via `updateProgress(progress, stage, telemetry?)`).
 - In `snapshot.engine === 'hybrid'`:
@@ -444,12 +444,12 @@ Add optional fields `resolution?: 'original' | '720p'` and `fpsMode?: 'auto30' |
   3. Otherwise (fallback audio mux via `ffmpeg.wasm -c:v copy`): check `const needsOrigFile = !(includeDubbing && (effectiveVideoEdit.muted || snapshot.dubbingConfig?.audioMode === 'replace'))`; **only** call `ffmpeg.writeFile(origInputName, ...)` and include `origInputName` in `tempFiles` when `needsOrigFile` is `true` (saves hundreds of MB in WASM MEMFS during `replace` mode!).
 - Save `resolution` and `fpsMode` in `saveExportCacheForProject(...)`.
 
-- [ ] **Step 3: Run tests, typecheck, and lint**
+- [x] **Step 3: Run tests, typecheck, and lint**
 
 Run: `npm --prefix apps/web test`, `npm --prefix apps/web run typecheck`, `npm --prefix apps/web run lint`
 Expected: PASS (0 errors, 0 warnings).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add apps/web/src/lib/local-media-store.ts apps/web/src/lib/export-manager.ts
@@ -468,7 +468,7 @@ git commit -m "feat(web): wire single-pass worker export and skip unused ffmpeg 
 - Consumes: `ExportResolutionPreset`, `ExportFpsMode`, `resolveExportDimensions` from `@/lib/export-render-helpers`; updated `useExportManagerStore` (`resolution`, `fpsMode`, `fps`, `etaSeconds`).
 - Produces: Creator-facing resolution/FPS selectors and live speed/ETA display inside `VideoBurnInDialog`.
 
-- [ ] **Step 1: Update `apps/web/src/components/studio/video-burn-in-dialog.tsx`**
+- [x] **Step 1: Update `apps/web/src/components/studio/video-burn-in-dialog.tsx`**
 
 - Add state `resolution: ExportResolutionPreset` (default `'original'`) and `fpsMode: ExportFpsMode` (default `'auto30'`), hydrated from `cachedExport?.resolution ?? 'original'` and `cachedExport?.fpsMode ?? 'auto30'`.
 - Compute `effectiveExportDims = engine === 'hybrid' ? resolveExportDimensions(outDims, resolution) : outDims` and pass `effectiveExportDims` into `resolveTargetBitrate(...)` and header resolution badge.
@@ -479,7 +479,7 @@ git commit -m "feat(web): wire single-pass worker export and skip unused ffmpeg 
 - Update progress banner to show live telemetry when present: e.g. `142 fps · còn ~0m 52s` formatted cleanly as `formatEta(etaSeconds)`.
 - Update Hybrid card description to reflect Worker GPU Decode + Encode + single-pass audio.
 
-- [ ] **Step 2: Run full verification suite**
+- [x] **Step 2: Run full verification suite**
 
 Run:
 - `npm --prefix apps/web test`
@@ -488,7 +488,7 @@ Run:
 - `npm --prefix apps/web run build`
 Expected: All 4 commands PASS with 0 errors and 0 warnings (including Next.js Turbopack Worker bundling).
 
-- [ ] **Step 3: Update `PROGRESS.md` and commit**
+- [x] **Step 3: Update `PROGRESS.md` and commit**
 
 Append a `2026-12-31` milestone entry in `PROGRESS.md` summarizing the fast Hybrid export optimization and verification results.
 

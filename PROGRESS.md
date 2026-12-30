@@ -419,7 +419,7 @@
   - Pre-render tiêu đề ghim 1 lần duy nhất, chỉ vẽ lại phụ đề khi nội dung/animation đổi (giảm >95% thao tác vẽ chữ), làm mờ Cover Box trên scratch canvas `1/4` (~80× ít pixel hơn) và làm mờ nền letterbox trên scratch canvas `1/8` (~64× ít pixel hơn).
 - [x] **Pipeline giải mã/mã hóa GPU tuần tự & ghép/trộn audio 1 lượt (`mediabunny-exporter.ts`):**
   - Thay hoàn toàn vòng lặp `HTMLVideoElement.currentTime` seek bằng `BlobSource` + WebCodecs `VideoSampleSink` (`prefer-hardware`, đóng `VideoSample` trong `finally`) → `OffscreenCanvas` → `CanvasSource` (`avc`, `prefer-hardware`, backpressure tự động).
-  - Ghép audio gốc AAC trực tiếp (`EncodedAudioPacketSource`) hoặc trộn/ducking lồng tiếng AI WAV trực tiếp bằng `AudioSampleSource` + bộ giải mã PCM WAV thuần (đồng bộ 100% đường bao hạ tiếng `280ms` của xem trước & FFmpeg) ngay trong cùng 1 lượt xuất — bỏ hẳn bước tải/chạy `ffmpeg.wasm` (~30 MB + sao chép hàng trăm MB vào WASM RAM) ở các trường hợp phổ biến.
+  - Ghép audio gốc AAC trực tiếp (`EncodedAudioPacketSource`) hoặc trộn/ducking lồng tiếng AI WAV trực tiếp bằng `AudioSampleSource` + bộ giải mã PCM WAV thuần (tự resample chuẩn `48 kHz stereo` và kiểm tra chính xác `canEncodeAudio('aac', { sampleRate, numberOfChannels })`, đồng bộ 100% đường bao hạ tiếng `280ms` của xem trước & FFmpeg) ngay trong cùng 1 lượt xuất — bỏ hẳn bước tải/chạy `ffmpeg.wasm` (~30 MB + sao chép hàng trăm MB vào WASM RAM) ở các trường hợp phổ biến.
 - [x] **Web Worker chuyên dụng giữ ấm & Fallback tự động (`hybrid-export.worker.ts`, `webcodecs-exporter.ts`, `export-manager.ts`, `local-media-store.ts`):**
   - Chạy toàn bộ xuất Hybrid trong module Web Worker riêng (giữ ấm Worker giữa các lần xuất liên tiếp cho clip ngắn, bỏ qua tải font mạng với font hệ thống, truyền `ArrayBuffer` zero-copy, không giảm tốc khi chuyển tab, hủy thật bằng `worker.terminate()`).
   - Tự động dự phòng mượt về `<video>` WebCodecs đã tối ưu (dùng chung `CanvasFrameCompositor` + `prefer-hardware` + giới hạn `encodeQueueSize <= 6`) nếu gặp codec không hỗ trợ giải mã WebCodecs; ở chế độ fallback FFmpeg lồng tiếng `replace`, bỏ ghi thừa file video gốc vào WASM MEMFS.
@@ -431,3 +431,4 @@
 - `npm --prefix apps/web run typecheck` → **PASS** (0 lỗi).
 - `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo).
 - `npm --prefix apps/web run build` (`next build`, Turbopack production) → **PASS** (compiled `3.8s`, `6/6` pages, 0 lỗi).
+- Đã push toàn bộ lên nhánh `main` để Vercel (https://busub.vercel.app) & Render (https://busub.onrender.com) tự động deploy bản Production mới.
