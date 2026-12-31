@@ -59,6 +59,8 @@ interface ProjectLibraryPanelProps {
   onRenameProject: (projectId: string, newTitle: string) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onSignOut: () => void;
+  className?: string;
+  onCloseDrawer?: () => void;
 }
 
 const thumbMemoryCache = new Map<string, string>();
@@ -201,6 +203,8 @@ export function ProjectLibraryPanel({
   onRenameProject,
   onDeleteProject,
   onSignOut,
+  className,
+  onCloseDrawer,
 }: ProjectLibraryPanelProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<HomeStatusFilter>('all');
@@ -340,20 +344,37 @@ export function ProjectLibraryPanel({
   };
 
   return (
-    <aside className="lg:col-span-4 rounded-2xl bg-surface-low border border-outline-variant/60 p-3.5 flex flex-col gap-3 lg:min-h-[600px] lg:max-h-[calc(100vh-5.5rem)]">
+    <aside
+      className={
+        className ??
+        'lg:col-span-4 rounded-2xl bg-surface-low border border-outline-variant/60 p-3.5 flex flex-col gap-3 lg:min-h-[600px] lg:max-h-[calc(100vh-5.5rem)]'
+      }
+    >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
           THƯ VIỆN DỰ ÁN ({filteredProjects.length}/{projects.length})
         </h2>
-        <button
-          type="button"
-          aria-label="Làm mới danh sách dự án"
-          onClick={onRefresh}
-          className="h-7 w-7 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors cursor-pointer"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Làm mới danh sách dự án"
+            onClick={onRefresh}
+            className="h-7 w-7 rounded-full bg-surface-container text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+          {onCloseDrawer ? (
+            <button
+              type="button"
+              aria-label="Đóng danh sách dự án"
+              onClick={onCloseDrawer}
+              className="h-7 w-7 rounded-full bg-surface-high text-on-surface hover:bg-surface-highest inline-flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {/* Search & Filter controls */}
@@ -781,7 +802,7 @@ export function ProjectLibraryPanel({
           if (!next) setPreviewExport(null);
         }}
       >
-        <DialogContent className="sm:max-w-xl max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden">
+        <DialogContent className="sm:max-w-xl max-h-[92dvh] flex flex-col p-0 gap-0 overflow-hidden">
           <DialogHeader className="shrink-0 px-5 pt-4 pb-3 pr-11 border-b border-outline-variant/60 space-y-1">
             <DialogTitle className="flex items-center gap-2 text-sm font-heading truncate">
               <Film className="size-4 text-primary shrink-0" />

@@ -10,9 +10,14 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  AudioWaveform,
   Blend,
+  BookOpen,
   Bookmark,
   BookmarkPlus,
+  Captions,
+  ChevronDown,
+  ChevronUp,
   Crop,
   Download,
   Eraser,
@@ -170,6 +175,23 @@ const MAX_LEFT_PCT = 54;
 
 type LeftPanelTab = 'script' | 'glossary';
 type InspectorTab = 'preset' | 'blur' | 'style' | 'effects' | 'voice';
+type MobileStudioTab = LeftPanelTab | InspectorTab;
+
+const MOBILE_STUDIO_TABS: Array<{
+  id: MobileStudioTab;
+  label: string;
+  title: string;
+  icon: typeof Sparkles;
+}> = [
+  { id: 'script', label: 'Sub', title: 'Kịch bản song ngữ', icon: Captions },
+  { id: 'glossary', label: 'Từ điển', title: 'Từ điển & Xưng hô', icon: BookOpen },
+  { id: 'preset', label: 'Preset', title: 'Preset & Mẫu kênh', icon: Sparkles },
+  { id: 'blur', label: 'Che sub', title: 'Che sub gốc (Blur/Solid)', icon: Blend },
+  { id: 'style', label: 'Chữ', title: 'Kiểu chữ phụ đề', icon: Type },
+  { id: 'effects', label: 'Hiệu ứng', title: 'Hiệu ứng & Cắt ghép', icon: Palette },
+  { id: 'voice', label: 'Giọng', title: 'Lồng tiếng AI', icon: Mic },
+];
+
 type QaFilter = 'all' | 'issues' | 'errors' | 'untranslated' | 'disabled';
 type DragMode =
   | 'subtitle'
@@ -193,46 +215,46 @@ const BLUR_RESIZE_HANDLES: Array<{
   className: string;
   label: string;
 }> = [
-  // 4 edges (wide hit area for effortless dragging)
+  // 4 edges (wide hit area for effortless touch & mouse dragging)
   {
     mode: 'blur-resize-n',
-    className: 'left-2 right-2 -top-1 h-2 cursor-ns-resize',
+    className: 'left-2 right-2 -top-1.5 h-3 lg:-top-1 lg:h-2 cursor-ns-resize touch-none',
     label: 'Kéo cạnh trên',
   },
   {
     mode: 'blur-resize-s',
-    className: 'left-2 right-2 -bottom-1 h-2 cursor-ns-resize',
+    className: 'left-2 right-2 -bottom-1.5 h-3 lg:-bottom-1 lg:h-2 cursor-ns-resize touch-none',
     label: 'Kéo cạnh dưới',
   },
   {
     mode: 'blur-resize-w',
-    className: 'top-2 bottom-2 -left-1 w-2 cursor-ew-resize',
+    className: 'top-2 bottom-2 -left-1.5 w-3 lg:-left-1 lg:w-2 cursor-ew-resize touch-none',
     label: 'Kéo cạnh trái',
   },
   {
     mode: 'blur-resize-e',
-    className: 'top-2 bottom-2 -right-1 w-2 cursor-ew-resize',
+    className: 'top-2 bottom-2 -right-1.5 w-3 lg:-right-1 lg:w-2 cursor-ew-resize touch-none',
     label: 'Kéo cạnh phải',
   },
-  // 4 corners (visible sleek sky-blue dots)
+  // 4 corners (visible sleek sky-blue dots, slightly larger on touch screens)
   {
     mode: 'blur-resize-nw',
-    className: '-left-1.5 -top-1.5 h-3 w-3 rounded-full bg-sky-accent border border-white/90 cursor-nwse-resize shadow',
+    className: '-left-2 -top-2 h-4 w-4 lg:-left-1.5 lg:-top-1.5 lg:h-3 lg:w-3 rounded-full bg-sky-accent border border-white/90 cursor-nwse-resize shadow touch-none',
     label: 'Kéo góc trên trái',
   },
   {
     mode: 'blur-resize-ne',
-    className: '-right-1.5 -top-1.5 h-3 w-3 rounded-full bg-sky-accent border border-white/90 cursor-nesw-resize shadow',
+    className: '-right-2 -top-2 h-4 w-4 lg:-right-1.5 lg:-top-1.5 lg:h-3 lg:w-3 rounded-full bg-sky-accent border border-white/90 cursor-nesw-resize shadow touch-none',
     label: 'Kéo góc trên phải',
   },
   {
     mode: 'blur-resize-sw',
-    className: '-left-1.5 -bottom-1.5 h-3 w-3 rounded-full bg-sky-accent border border-white/90 cursor-nesw-resize shadow',
+    className: '-left-2 -bottom-2 h-4 w-4 lg:-left-1.5 lg:-bottom-1.5 lg:h-3 lg:w-3 rounded-full bg-sky-accent border border-white/90 cursor-nesw-resize shadow touch-none',
     label: 'Kéo góc dưới trái',
   },
   {
     mode: 'blur-resize-se',
-    className: '-right-1.5 -bottom-1.5 h-3 w-3 rounded-full bg-sky-accent border border-white/90 cursor-nwse-resize shadow',
+    className: '-right-2 -bottom-2 h-4 w-4 lg:-right-1.5 lg:-bottom-1.5 lg:h-3 lg:w-3 rounded-full bg-sky-accent border border-white/90 cursor-nwse-resize shadow touch-none',
     label: 'Kéo góc dưới phải',
   },
 ];
@@ -301,6 +323,17 @@ export function StudioNleWorkspace({
 
   const [leftTab, setLeftTab] = useState<LeftPanelTab>('script');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('preset');
+  const [mobileTab, setMobileTab] = useState<MobileStudioTab>('script');
+  const [mobileTimelineOpen, setMobileTimelineOpen] = useState(true);
+
+  const handleSelectMobileTab = (tab: MobileStudioTab) => {
+    setMobileTab(tab);
+    if (tab === 'script' || tab === 'glossary') {
+      setLeftTab(tab);
+    } else {
+      setInspectorTab(tab);
+    }
+  };
   const [qaFilter, setQaFilter] = useState<QaFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearch = useDeferredValue(searchQuery);
@@ -1063,6 +1096,7 @@ export function StudioNleWorkspace({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         setLeftTab('script');
+        setMobileTab('script');
         setShowReplaceBar(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 0);
         return;
@@ -1510,6 +1544,7 @@ export function StudioNleWorkspace({
   const handleDownloadDubbingAudio = () => {
     if (!dubMasterBlob) {
       setInspectorTab('voice');
+      setMobileTab('voice');
       onNotify('Hãy bấm "Tạo giọng đọc AI" ở tab Lồng tiếng trước khi tải audio.');
       return;
     }
@@ -1587,24 +1622,34 @@ export function StudioNleWorkspace({
     URL.revokeObjectURL(url);
   };
 
+  const showLeftOnMobile = mobileTab === 'script' || mobileTab === 'glossary';
+  const activeMobileInspectorMeta = MOBILE_STUDIO_TABS.find(
+    (t) => t.id === inspectorTab,
+  );
+
   return (
     <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
-      {/* Upper 3-Column Resizable NLE Workspace — strictly locked inside remaining viewport height */}
+      {/* Upper 3-Column Resizable NLE Workspace — Desktop 3-column, Mobile CapCut-style pinned Video + active panel */}
       <div
         ref={workspaceRowRef}
-        className="flex-1 min-h-0 overflow-hidden flex flex-col lg:flex-row gap-2.5 lg:gap-0 p-2.5 max-w-[1680px] w-full mx-auto"
+        className="flex-1 min-h-0 overflow-hidden flex flex-col lg:flex-row gap-1.5 sm:gap-2 lg:gap-0 p-1.5 sm:p-2 lg:p-2.5 max-w-[1680px] w-full mx-auto"
       >
         {/* LEFT COLUMN (resizable): Bilingual Script + Glossary & Pronouns */}
         <section
           style={{ ['--left-pct' as string]: `${leftPct}%` }}
-          className="lg:w-[var(--left-pct)] lg:shrink-0 min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2.5 flex flex-col gap-2"
+          className={`${
+            showLeftOnMobile ? 'flex flex-1 order-2 lg:order-none' : 'hidden'
+          } lg:flex lg:flex-none lg:w-[var(--left-pct)] lg:shrink-0 min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2 lg:p-2.5 flex-col gap-2`}
         >
           {/* Top Switcher & AI Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 p-1 rounded-full bg-surface-container">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 lg:gap-2">
+            <div className="hidden lg:inline-flex items-center gap-1 p-1 rounded-full bg-surface-container">
               <button
                 type="button"
-                onClick={() => setLeftTab('script')}
+                onClick={() => {
+                  setLeftTab('script');
+                  setMobileTab('script');
+                }}
                 className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                   leftTab === 'script'
                     ? 'bg-primary text-primary-foreground'
@@ -1615,7 +1660,10 @@ export function StudioNleWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => setLeftTab('glossary')}
+                onClick={() => {
+                  setLeftTab('glossary');
+                  setMobileTab('glossary');
+                }}
                 className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                   leftTab === 'glossary'
                     ? 'bg-primary text-primary-foreground'
@@ -1626,8 +1674,16 @@ export function StudioNleWorkspace({
               </button>
             </div>
 
+            {leftTab === 'glossary' ? (
+              <div className="flex lg:hidden items-center justify-between w-full px-0.5">
+                <span className="font-heading text-xs font-bold text-on-surface">
+                  Từ điển &amp; Xưng hô ({project.glossary.length})
+                </span>
+              </div>
+            ) : null}
+
             {leftTab === 'script' ? (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto">
                 {onChangeTargetLanguage ? (
                   <Select
                     value={project.targetLanguage ?? 'vi'}
@@ -1661,7 +1717,7 @@ export function StudioNleWorkspace({
                     if (value) onChangePreset(value as TranslationPresetId);
                   }}
                 >
-                  <SelectTrigger className="h-7 w-[140px] rounded-full border-0 bg-surface-high text-[11px] font-semibold text-on-surface px-2.5">
+                  <SelectTrigger className="h-7 flex-1 min-w-[115px] lg:flex-none lg:w-[140px] rounded-full border-0 bg-surface-high text-[11px] font-semibold text-on-surface px-2.5">
                     <SelectValue>
                       {TRANSLATION_PRESET_LABELS[project.preset]}
                     </SelectValue>
@@ -1684,7 +1740,7 @@ export function StudioNleWorkspace({
                     type="button"
                     disabled={startingTranslation || isTranslating}
                     onClick={onStartTranslation}
-                    className="inline-flex items-center gap-1 rounded-full bg-primary-container text-on-primary-container px-3 py-1 text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-full bg-primary-container text-on-primary-container px-3 py-1 text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer shrink-0"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     {isTranslating ? 'Đang dịch...' : 'Dịch AI'}
@@ -1708,9 +1764,9 @@ export function StudioNleWorkspace({
             </div>
           ) : (
             <>
-              {/* Search & Filter Row */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="relative flex-1 min-w-[130px]">
+              {/* Search & Filter Row (horizontal scroll strip on mobile, wrapped on desktop) */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:flex-wrap lg:overflow-visible lg:pb-0">
+                <div className="relative flex-1 min-w-[130px] shrink-0 lg:shrink">
                   <Search className="pointer-events-none h-3 w-3 text-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     ref={searchInputRef}
@@ -1725,7 +1781,7 @@ export function StudioNleWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowReplaceBar((prev) => !prev)}
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
+                  className={`shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
                     showReplaceBar
                       ? 'bg-primary-container text-primary border border-primary/40'
                       : 'bg-surface-high text-on-surface hover:bg-surface-highest border border-transparent'
@@ -1741,7 +1797,7 @@ export function StudioNleWorkspace({
                     type="button"
                     disabled={savingCues || isTranslating || resegmentingCues}
                     onClick={onSmartResegment}
-                    className="inline-flex items-center gap-1 rounded-full bg-primary/15 border border-primary/35 px-2 py-1 text-[10px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-50 cursor-pointer"
+                    className="shrink-0 inline-flex items-center gap-1 rounded-full bg-primary/15 border border-primary/35 px-2 py-1 text-[10px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-50 cursor-pointer"
                     title="Tái ngắt câu & thêm dấu câu theo ngữ nghĩa AI, giữ nguyên chính xác mốc thời gian"
                   >
                     {resegmentingCues ? (
@@ -1757,7 +1813,7 @@ export function StudioNleWorkspace({
                   type="button"
                   disabled={savingCues || isTranslating}
                   onClick={onAutoSplitLongCues}
-                  className="inline-flex items-center gap-1 rounded-full bg-surface-high px-2 py-1 text-[10px] font-semibold text-on-surface hover:bg-surface-highest disabled:opacity-50 cursor-pointer"
+                  className="shrink-0 inline-flex items-center gap-1 rounded-full bg-surface-high px-2 py-1 text-[10px] font-semibold text-on-surface hover:bg-surface-highest disabled:opacity-50 cursor-pointer"
                   title="Tự động tách các đoạn sub dài quá 16 chữ Hán"
                 >
                   <Scissors className="h-3 w-3 text-primary" />
@@ -1779,7 +1835,7 @@ export function StudioNleWorkspace({
                       `Đã bỏ dấu , / . cuối ở ${changedIds.length} dòng. Bấm "Lưu" để lưu lên server.`,
                     );
                   }}
-                  className="inline-flex items-center gap-1 rounded-full bg-surface-high px-2 py-1 text-[10px] font-semibold text-on-surface hover:bg-surface-highest disabled:opacity-50 cursor-pointer"
+                  className="shrink-0 inline-flex items-center gap-1 rounded-full bg-surface-high px-2 py-1 text-[10px] font-semibold text-on-surface hover:bg-surface-highest disabled:opacity-50 cursor-pointer"
                   title="Xóa dấu phẩy (,) và dấu chấm đơn (.) thừa ở cuối mỗi dòng phụ đề"
                 >
                   <Eraser className="h-3 w-3 text-sky-accent" />
@@ -1789,7 +1845,7 @@ export function StudioNleWorkspace({
                 <button
                   type="button"
                   onClick={() => setAutoFollowPlayback((prev) => !prev)}
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
+                  className={`shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
                     autoFollowPlayback
                       ? 'bg-primary-container text-primary border border-primary/40'
                       : 'bg-surface-container text-on-surface-variant hover:text-on-surface border border-transparent'
@@ -1817,7 +1873,7 @@ export function StudioNleWorkspace({
                     key={key}
                     type="button"
                     onClick={() => setQaFilter(key)}
-                    className={`rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
                       qaFilter === key
                         ? 'bg-primary text-primary-foreground'
                         : 'bg-surface-container text-on-surface-variant hover:text-on-surface'
@@ -2204,12 +2260,12 @@ export function StudioNleWorkspace({
         <main
           className={
             theaterMode
-              ? 'fixed inset-0 z-50 bg-black/95 backdrop-blur-sm p-4 sm:p-6 flex flex-col justify-between gap-3'
-              : 'flex-1 min-w-0 lg:min-w-[260px] min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2.5 flex flex-col justify-between gap-2'
+              ? 'fixed inset-0 z-50 bg-black/95 backdrop-blur-sm p-3 sm:p-6 pb-safe flex flex-col justify-between gap-2.5 sm:gap-3'
+              : 'order-1 lg:order-none h-[28dvh] min-h-[188px] max-h-[268px] shrink-0 lg:h-auto lg:min-h-0 lg:max-h-none lg:flex-1 min-w-0 lg:min-w-[260px] overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-1.5 sm:p-2 lg:p-2.5 flex flex-col justify-between gap-1.5 lg:gap-2'
           }
         >
           {/* Top Stage Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center justify-between gap-1.5 lg:gap-2 shrink-0 overflow-x-auto no-scrollbar lg:flex-wrap lg:overflow-visible">
             {theaterMode ? (
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="font-heading text-sm font-bold text-on-surface truncate">
@@ -2223,13 +2279,13 @@ export function StudioNleWorkspace({
                 </span>
               </div>
             ) : (
-              <div className="inline-flex items-center gap-0.5 p-1 rounded-full bg-surface-container">
+              <div className="inline-flex items-center gap-0.5 p-0.5 lg:p-1 rounded-full bg-surface-container shrink-0">
                 {ASPECT_OPTIONS.map((opt) => (
                   <button
                     key={opt.value}
                     type="button"
                     onClick={() => updateVideoEdit({ aspectRatio: opt.value })}
-                    className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`px-2 py-0.5 lg:px-2.5 lg:py-1 rounded-full font-mono text-[10px] lg:text-[11px] font-medium transition-colors cursor-pointer ${
                       videoEdit.aspectRatio === opt.value
                         ? 'bg-surface-highest text-primary'
                         : 'text-on-surface-variant hover:text-on-surface'
@@ -2241,27 +2297,28 @@ export function StudioNleWorkspace({
               </div>
             )}
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
               {!theaterMode ? (
                 <>
                   <button
                     type="button"
                     onClick={() => setShowSafeZone((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                    title="Khung an toàn TikTok / Shorts"
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-1 lg:px-2.5 text-[10px] lg:text-[11px] font-semibold transition-colors cursor-pointer ${
                       showSafeZone
                         ? 'bg-sky-accent/20 text-sky-accent ring-1 ring-sky-accent/50'
                         : 'bg-surface-high text-on-surface hover:bg-surface-highest'
                     }`}
                   >
                     <Crop className="h-3.5 w-3.5 text-sky-accent" />
-                    Safe Zone
+                    <span className="hidden sm:inline">Safe Zone</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={!activeVideoFile}
                     onClick={() => setOcrOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-full bg-surface-high px-2.5 py-1 text-[11px] font-semibold text-on-surface hover:bg-surface-highest disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-full bg-surface-high px-2 py-1 lg:px-2.5 text-[10px] lg:text-[11px] font-semibold text-on-surface hover:bg-surface-highest disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
                     <ScanText className="h-3.5 w-3.5" />
                     OCR
@@ -2272,7 +2329,7 @@ export function StudioNleWorkspace({
               <button
                 type="button"
                 onClick={() => setTheaterMode((prev) => !prev)}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-1 lg:px-2.5 text-[10px] lg:text-[11px] font-semibold transition-colors cursor-pointer ${
                   theaterMode
                     ? 'bg-primary text-primary-foreground hover:opacity-90'
                     : 'bg-surface-high text-on-surface hover:bg-surface-highest'
@@ -2282,12 +2339,13 @@ export function StudioNleWorkspace({
                 {theaterMode ? (
                   <>
                     <Minimize2 className="h-3.5 w-3.5" />
-                    Thu nhỏ (Esc)
+                    <span>Thu nhỏ</span>
+                    <span className="hidden sm:inline">(Esc)</span>
                   </>
                 ) : (
                   <>
                     <Maximize2 className="h-3.5 w-3.5 text-primary" />
-                    Xem lớn
+                    <span className="hidden sm:inline">Xem lớn</span>
                   </>
                 )}
               </button>
@@ -2295,7 +2353,7 @@ export function StudioNleWorkspace({
           </div>
 
           {/* Video Frame Stage */}
-          <div className="flex-1 min-h-0 overflow-hidden rounded-xl bg-surface-lowest border border-outline-variant/60 p-2 flex flex-col items-center justify-center gap-1.5">
+          <div className="flex-1 min-h-0 overflow-hidden rounded-xl bg-surface-lowest border border-outline-variant/60 p-1 lg:p-2 flex flex-col items-center justify-center gap-1 lg:gap-1.5">
             <input
               ref={videoInputRef}
               type="file"
@@ -2477,7 +2535,7 @@ export function StudioNleWorkspace({
                   className={
                     theaterMode
                       ? 'pointer-events-none absolute z-10'
-                      : 'absolute z-10 cursor-move rounded border border-dashed border-sky-accent/90'
+                      : 'absolute z-10 cursor-move touch-none rounded border border-dashed border-sky-accent/90'
                   }
                 >
                   {!theaterMode ? (
@@ -2565,7 +2623,7 @@ export function StudioNleWorkspace({
                       initialH: 0,
                     };
                   }}
-                  className="absolute z-15 -translate-x-1/2 -translate-y-1/2 cursor-move select-none"
+                  className="absolute z-15 -translate-x-1/2 -translate-y-1/2 cursor-move touch-none select-none"
                 />
               ) : null}
 
@@ -2597,7 +2655,7 @@ export function StudioNleWorkspace({
                       initialH: 0,
                     };
                   }}
-                  className="absolute z-30 flex -translate-x-1/2 -translate-y-1/2 cursor-grab items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white/90 opacity-0 ring-1 ring-white/40 transition-opacity hover:opacity-100 active:cursor-grabbing"
+                  className="absolute z-30 flex -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white/90 opacity-75 lg:opacity-0 ring-1 ring-white/40 transition-opacity hover:opacity-100 active:cursor-grabbing"
                   title="Kéo để di chuyển vị trí phụ đề"
                 >
                   <Move className="h-2.5 w-2.5" />
@@ -2607,7 +2665,7 @@ export function StudioNleWorkspace({
             </div>
 
             {activeVideoFile && !theaterMode ? (
-              <div className="flex items-center justify-between w-full px-1 text-[11px] text-on-surface-variant">
+              <div className="hidden lg:flex items-center justify-between w-full px-1 text-[11px] text-on-surface-variant">
                 <span className="truncate max-w-[65%]">
                   {activeVideoFile.name} · {outputDims.width}×{outputDims.height}
                 </span>
@@ -2629,15 +2687,15 @@ export function StudioNleWorkspace({
           </div>
 
           {/* Transport Bar */}
-          <div className="rounded-xl bg-surface-container px-3 py-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+          <div className="rounded-xl bg-surface-container px-2 py-1 lg:px-3 lg:py-2 flex items-center justify-between gap-1.5 lg:gap-2 shrink-0">
+            <div className="flex items-center gap-1 lg:gap-1.5">
               <button
                 type="button"
                 aria-label="Lùi về dòng trước"
                 onClick={() => handleJumpCue(-1)}
-                className="h-8 w-8 rounded-full bg-surface-high text-on-surface hover:bg-surface-highest inline-flex items-center justify-center cursor-pointer"
+                className="h-7 w-7 lg:h-8 lg:w-8 rounded-full bg-surface-high text-on-surface hover:bg-surface-highest inline-flex items-center justify-center cursor-pointer"
               >
-                <SkipBack className="h-4 w-4" />
+                <SkipBack className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
               </button>
 
               <button
@@ -2645,12 +2703,12 @@ export function StudioNleWorkspace({
                 aria-label={playing ? 'Tạm dừng' : 'Phát'}
                 disabled={!videoUrl}
                 onClick={() => void handleTogglePlay()}
-                className="h-9 w-9 rounded-full bg-primary text-primary-foreground inline-flex items-center justify-center hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                className="h-8 w-8 lg:h-9 lg:w-9 rounded-full bg-primary text-primary-foreground inline-flex items-center justify-center hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 {playing ? (
-                  <Pause className="h-4 w-4 fill-current" />
+                  <Pause className="h-3.5 w-3.5 lg:h-4 lg:w-4 fill-current" />
                 ) : (
-                  <Play className="h-4 w-4 fill-current ml-0.5" />
+                  <Play className="h-3.5 w-3.5 lg:h-4 lg:w-4 fill-current ml-0.5" />
                 )}
               </button>
 
@@ -2658,9 +2716,9 @@ export function StudioNleWorkspace({
                 type="button"
                 aria-label="Sang dòng kế"
                 onClick={() => handleJumpCue(1)}
-                className="h-8 w-8 rounded-full bg-surface-high text-on-surface hover:bg-surface-highest inline-flex items-center justify-center cursor-pointer"
+                className="h-7 w-7 lg:h-8 lg:w-8 rounded-full bg-surface-high text-on-surface hover:bg-surface-highest inline-flex items-center justify-center cursor-pointer"
               >
-                <SkipForward className="h-4 w-4" />
+                <SkipForward className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
               </button>
             </div>
 
@@ -2677,20 +2735,57 @@ export function StudioNleWorkspace({
               />
             ) : null}
 
-            <span className="font-mono text-xs text-on-surface tabular-nums shrink-0">
-              {msToSrtTime(currentTimeMs).replace(',', '.')} /{' '}
-              {msToSrtTime(videoMeta.durationMs).replace(',', '.')}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="font-mono text-[10px] sm:text-xs text-on-surface tabular-nums">
+                {msToSrtTime(currentTimeMs).replace(',', '.')} /{' '}
+                {msToSrtTime(videoMeta.durationMs).replace(',', '.')}
+              </span>
+
+              {!theaterMode ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileTimelineOpen((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        window.setTimeout(() => {
+                          window.dispatchEvent(new Event('resize'));
+                        }, 50);
+                      }
+                      return next;
+                    });
+                  }}
+                  aria-expanded={mobileTimelineOpen}
+                  aria-label={mobileTimelineOpen ? 'Thu gọn timeline' : 'Mở timeline'}
+                  className={`lg:hidden inline-flex items-center gap-0.5 rounded-full px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    mobileTimelineOpen
+                      ? 'bg-primary/15 text-primary ring-1 ring-primary/40'
+                      : 'bg-surface-high text-on-surface-variant'
+                  }`}
+                >
+                  <AudioWaveform className="h-3 w-3" />
+                  {mobileTimelineOpen ? (
+                    <ChevronDown className="h-3 w-3" />
+                  ) : (
+                    <ChevronUp className="h-3 w-3" />
+                  )}
+                </button>
+              ) : null}
+            </div>
           </div>
         </main>
 
         {/* RIGHT COLUMN (Inspector) */}
-        <aside className="lg:w-[290px] xl:w-[310px] shrink-0 lg:ml-2.5 min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2.5 flex flex-col gap-2">
-          {/* 5-Tab Header */}
+        <aside
+          className={`${
+            !showLeftOnMobile ? 'flex flex-1 order-2 lg:order-none' : 'hidden'
+          } lg:flex lg:flex-none lg:w-[290px] xl:w-[310px] shrink-0 lg:ml-2.5 min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2 lg:p-2.5 flex-col gap-2`}
+        >
+          {/* 5-Tab Header (Desktop only; mobile switches directly via sticky bottom CapCut bar) */}
           <div
             role="tablist"
             aria-label="Công cụ chuyên sâu"
-            className="grid grid-cols-5 gap-0.5 p-1 rounded-xl bg-surface-container"
+            className="hidden lg:grid grid-cols-5 gap-0.5 p-1 rounded-xl bg-surface-container"
           >
             {(
               [
@@ -2708,7 +2803,10 @@ export function StudioNleWorkspace({
                   role="tab"
                   type="button"
                   aria-selected={active}
-                  onClick={() => setInspectorTab(key)}
+                  onClick={() => {
+                    setInspectorTab(key);
+                    setMobileTab(key);
+                  }}
                   className={`flex flex-col items-center gap-1 py-1.5 px-0.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
                     active
                       ? 'bg-surface-highest text-primary'
@@ -2722,8 +2820,11 @@ export function StudioNleWorkspace({
             })}
           </div>
 
-          {/* Reset style quick action (Undo/Redo moved to Timeline toolbar for full-studio coverage) */}
-          <div className="flex items-center justify-end px-0.5">
+          {/* Mobile active panel title + Reset style quick action */}
+          <div className="flex items-center justify-between lg:justify-end px-0.5">
+            <span className="lg:hidden font-heading text-xs font-bold text-on-surface">
+              {activeMobileInspectorMeta?.title ?? 'Công cụ'}
+            </span>
             <button
               type="button"
               aria-label="Khôi phục style mặc định"
@@ -3982,7 +4083,8 @@ export function StudioNleWorkspace({
         />
       ) : null}
 
-      {/* BOTTOM FULL-WIDTH TIMELINE DOCK */}
+      {/* BOTTOM FULL-WIDTH TIMELINE DOCK (always shown on Desktop, collapsible on Mobile) */}
+      <div className={mobileTimelineOpen ? 'shrink-0' : 'hidden lg:block shrink-0'}>
       <WaveformTimeline
         videoElement={videoElement}
         videoUrl={videoUrl}
@@ -4004,6 +4106,7 @@ export function StudioNleWorkspace({
           if (leftTab !== 'script') {
             setLeftTab('script');
           }
+          setMobileTab('script');
           if (!filteredCues.some((c) => c.id === id)) {
             if (qaFilter !== 'all') setQaFilter('all');
             if (searchQuery) setSearchQuery('');
@@ -4064,6 +4167,52 @@ export function StudioNleWorkspace({
           onNotify(`Đã sửa ${fixedCount} đoạn chồng mốc. Nhớ bấm "Lưu" để ghi vào server.`);
         }}
       />
+      </div>
+
+      {/* CapCut-style Sticky Mobile Bottom 7-Tab Tool Switcher */}
+      {!theaterMode ? (
+        <nav
+          aria-label="Công cụ Studio trên di động"
+          className="lg:hidden shrink-0 border-t border-outline-variant/70 bg-surface-low/95 backdrop-blur-md px-1 pt-1 pb-safe"
+        >
+          <div className="grid grid-cols-7 gap-0.5">
+            {MOBILE_STUDIO_TABS.map((item) => {
+              const Icon = item.icon;
+              const active = mobileTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => handleSelectMobileTab(item.id)}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 px-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-primary/15 text-primary'
+                      : 'text-on-surface-variant hover:text-on-surface'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate max-w-full leading-none">
+                    {item.label}
+                  </span>
+                  {item.id === 'script' && qaCounts.errors > 0 ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1.5 h-1.5 w-1.5 rounded-full bg-coral"
+                    />
+                  ) : null}
+                  {item.id === 'voice' && hasDubbingTrack ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1.5 h-1.5 w-1.5 rounded-full bg-primary"
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      ) : null}
 
       {/* Dialogs */}
       <VideoBurnInDialog

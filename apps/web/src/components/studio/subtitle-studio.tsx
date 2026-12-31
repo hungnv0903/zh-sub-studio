@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  ChevronLeft,
   CloudCheck,
   Film,
   FolderOpen,
@@ -16,6 +17,8 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  LogOut,
+  Menu,
   PlusCircle,
   Save,
   UploadCloud,
@@ -224,6 +227,8 @@ export function SubtitleStudio() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [seriesOpen, setSeriesOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
 
   // Editing & dirty state tracking
   const dirtyCueIdsRef = useRef<Set<number>>(new Set());
@@ -1231,36 +1236,117 @@ export function SubtitleStudio() {
     <div
       className={
         isHomeView
-          ? 'min-h-screen flex flex-col bg-surface text-on-surface'
-          : 'h-screen overflow-hidden flex flex-col bg-surface text-on-surface'
+          ? 'min-h-[100dvh] flex flex-col bg-surface text-on-surface'
+          : 'h-[100dvh] overflow-hidden flex flex-col bg-surface text-on-surface'
       }
     >
       {/* Top BuSub Studio Header */}
       <header
-        className={`shrink-0 sticky top-0 z-30 bg-surface-low border-b border-outline-variant/60 flex flex-wrap items-center justify-between gap-2 ${
-          isHomeView ? 'px-4 lg:px-5 py-2.5' : 'px-3 py-1.5'
+        className={`shrink-0 sticky top-0 z-30 bg-surface-low border-b border-outline-variant/60 flex items-center justify-between gap-2 ${
+          isHomeView ? 'px-3 sm:px-4 lg:px-5 py-2 sm:py-2.5' : 'px-2.5 sm:px-3 py-1.5'
         }`}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+          {!isHomeView ? (
+            <button
+              type="button"
+              onClick={goToHome}
+              aria-label="Về trang chủ"
+              className="lg:hidden h-8 w-8 rounded-full bg-surface-high text-on-surface inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={goToHome}
-            className="text-left cursor-pointer"
+            className="text-left cursor-pointer min-w-0"
             title="Về trang chủ BuSub"
           >
             <BuSubLogo
+              size={isHomeView ? 'md' : 'sm'}
               subtitle={
                 isHomeView
-                  ? 'Dịch phụ đề theo ngữ cảnh cho Content Creator'
-                  : `NLE Workspace · ${activeProject?.title ?? ''}`
+                  ? hasByok
+                    ? 'BYOK: Đã gắn'
+                    : 'Dịch phụ đề AI cho Creator'
+                  : activeProject?.title ?? 'Studio Pro'
               }
             />
           </button>
         </div>
 
+        {/* Mobile Compact Header Actions (< lg) */}
+        <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+          {isHomeView ? (
+            <button
+              type="button"
+              onClick={() => setMobileProjectsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-surface-high px-3 py-1.5 text-xs font-semibold text-on-surface active:scale-95 transition-transform cursor-pointer"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-primary" />
+              <span>Dự án ({projects.length})</span>
+              {activeExportJob || hasActiveDubbing ? (
+                <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
+              ) : null}
+            </button>
+          ) : activeProject ? (
+            <>
+              {dirtyCount === 0 && !studioDirty && hasSavedCurrent ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-surface-high text-success px-2.5 py-1.5 text-[11px] font-semibold">
+                  <CloudCheck className="h-3.5 w-3.5" />
+                  <span className="hidden xs:inline">Đã lưu</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingCues}
+                  onClick={() => void handleSaveCues()}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50 cursor-pointer ${
+                    dirtyCount > 0 || studioDirty
+                      ? 'bg-primary-container text-on-primary-container'
+                      : 'bg-surface-high text-on-surface'
+                  }`}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{dirtyCount > 0 ? `Lưu (${dirtyCount})` : 'Lưu'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleRequestExport}
+                className="inline-flex items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground cursor-pointer"
+              >
+                {activeExportJob?.cacheProjectKey === activeProject._id ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{activeExportJob.progress}%</span>
+                  </>
+                ) : (
+                  <>
+                    <Film className="h-3.5 w-3.5" />
+                    <span>Xuất</span>
+                  </>
+                )}
+              </button>
+            </>
+          ) : null}
+
+          <button
+            type="button"
+            aria-label="Mở menu công cụ"
+            onClick={() => setMobileMenuOpen(true)}
+            className="h-8 w-8 rounded-full bg-surface-high text-on-surface inline-flex items-center justify-center cursor-pointer"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Desktop Full Navigation Bar (>= lg, 100% preserved) */}
         <nav
           aria-label="Thanh công cụ chính"
-          className="flex flex-wrap items-center gap-2"
+          className="hidden lg:flex flex-wrap items-center gap-2"
         >
           <button
             type="button"
@@ -1460,9 +1546,10 @@ export function SubtitleStudio() {
 
       {/* Main Content Area: Home vs 3-Column NLE Studio */}
       {isHomeView ? (
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 max-w-[1440px] w-full mx-auto items-start">
-          {/* Left Rail: Upgraded Project Library */}
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 p-3 sm:p-4 max-w-[1440px] w-full mx-auto items-start pb-safe">
+          {/* Desktop Left Rail: Project Library (hidden on mobile; accessed via "Dự án" drawer) */}
           <ProjectLibraryPanel
+            className="hidden lg:flex lg:col-span-4 rounded-2xl bg-surface-low border border-outline-variant/60 p-3.5 flex-col gap-3 lg:min-h-[600px] lg:max-h-[calc(100vh-5.5rem)]"
             projects={projects}
             seriesList={seriesList}
             selectedId={selectedId}
@@ -1547,6 +1634,182 @@ export function SubtitleStudio() {
           onNotify={(msg) => setNotice(msg)}
         />
       )}
+
+      {/* Mobile Slide-Over Projects Drawer (< lg) */}
+      {mobileProjectsOpen ? (
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Thư viện dự án"
+        >
+          <button
+            type="button"
+            aria-label="Đóng nền"
+            onClick={() => setMobileProjectsOpen(false)}
+            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 w-[90vw] max-w-[380px] h-[100dvh] bg-surface-low border-r border-outline-variant shadow-2xl flex flex-col">
+            <ProjectLibraryPanel
+              className="flex-1 min-h-0 p-3.5 pb-safe flex flex-col gap-3"
+              projects={projects}
+              seriesList={seriesList}
+              selectedId={selectedId}
+              showVideoHome={showVideoHome}
+              loadingList={loadingList}
+              userEmail={currentUser.email}
+              statusMeta={STATUS_META}
+              onRefresh={() => void loadWorkspace()}
+              onSelectProject={(projectId) => {
+                setMobileProjectsOpen(false);
+                setShowVideoHome(false);
+                setSelectedId(projectId);
+              }}
+              onOpenExportModal={(projectId) => {
+                setMobileProjectsOpen(false);
+                handleOpenExportFromPill(projectId);
+              }}
+              onRenameProject={handleRenameProject}
+              onDeleteProject={handleDeleteProject}
+              onSignOut={() => {
+                setMobileProjectsOpen(false);
+                handleSignOut();
+              }}
+              onCloseDrawer={() => setMobileProjectsOpen(false)}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {/* Mobile Action Menu Bottom Sheet (< lg) */}
+      {mobileMenuOpen ? (
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex items-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu BuSub"
+        >
+          <button
+            type="button"
+            aria-label="Đóng menu"
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 w-full rounded-t-2xl bg-surface-low border-t border-outline-variant p-4 pb-safe space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 pb-1 border-b border-outline-variant/60">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-on-surface truncate">
+                  {currentUser.email}
+                </p>
+                <p className="text-[11px] text-on-surface-variant">
+                  {hasByok ? 'BYOK Key đã gắn (không tốn hạn mức)' : 'Tài khoản BuSub'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng"
+                onClick={() => setMobileMenuOpen(false)}
+                className="h-8 w-8 rounded-full bg-surface-high text-on-surface inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setMobileProjectsOpen(true);
+                }}
+                className="flex items-center gap-2 rounded-xl bg-surface-container px-3 py-3 text-xs font-semibold text-on-surface active:bg-surface-high cursor-pointer"
+              >
+                <FolderOpen className="h-4 w-4 text-primary shrink-0" />
+                <span>Dự án ({projects.length})</span>
+              </button>
+
+              {!isHomeView ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    goToHome();
+                  }}
+                  className="flex items-center gap-2 rounded-xl bg-surface-container px-3 py-3 text-xs font-semibold text-on-surface active:bg-surface-high cursor-pointer"
+                >
+                  <PlusCircle className="h-4 w-4 text-primary shrink-0" />
+                  <span>Video mới</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setUploadOpen(true);
+                  }}
+                  className="flex items-center gap-2 rounded-xl bg-surface-container px-3 py-3 text-xs font-semibold text-on-surface active:bg-surface-high cursor-pointer"
+                >
+                  <UploadCloud className="h-4 w-4 text-primary shrink-0" />
+                  <span>Tải .srt / .ass</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setSeriesOpen(true);
+                }}
+                className="flex items-center gap-2 rounded-xl bg-surface-container px-3 py-3 text-xs font-semibold text-on-surface active:bg-surface-high cursor-pointer"
+              >
+                <FolderOpen className="h-4 w-4 text-sky-accent shrink-0" />
+                <span>Bộ phim ({seriesList.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setBatchOpen(true);
+                }}
+                className="flex items-center gap-2 rounded-xl bg-surface-container px-3 py-3 text-xs font-semibold text-on-surface active:bg-surface-high cursor-pointer"
+              >
+                <Layers className="h-4 w-4 text-sky-accent shrink-0" />
+                <span>Dịch hàng loạt</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setByokOpen(true);
+                }}
+                className="col-span-2 flex items-center justify-between rounded-xl bg-surface-container px-3 py-3 text-xs font-semibold text-on-surface active:bg-surface-high cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <KeyRound className={`h-4 w-4 shrink-0 ${hasByok ? 'text-primary' : 'text-on-surface-variant'}`} />
+                  <span>API Key cá nhân (BYOK)</span>
+                </span>
+                <span className={`text-[11px] font-mono ${hasByok ? 'text-success' : 'text-on-surface-variant'}`}>
+                  {hasByok ? 'Đã gắn' : 'Chưa gắn'}
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                handleSignOut();
+              }}
+              className="w-full flex items-center justify-center gap-2 rounded-full border border-coral/40 bg-coral-container/30 py-2.5 text-xs font-semibold text-coral active:opacity-80 cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Đăng xuất</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Dialogs */}
       <ByokDialog

@@ -388,7 +388,7 @@ export function VideoFirstDropzone({
   };
 
   return (
-    <section className="rounded-2xl bg-surface-low p-6 lg:p-7 space-y-5 border border-outline-variant/60">
+    <section className="rounded-2xl bg-surface-low p-3.5 sm:p-6 lg:p-7 space-y-4 sm:space-y-5 border border-outline-variant/60">
       {/* 2-Tab Source Switcher: Local MP4 vs TikTok/Douyin Link */}
       <div
         role="tablist"
@@ -401,14 +401,14 @@ export function VideoFirstDropzone({
           aria-selected={sourceMode === 'local'}
           disabled={studioBusy}
           onClick={() => setSourceMode('local')}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+          className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-full py-1.5 px-2 sm:px-3 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
             sourceMode === 'local'
               ? 'bg-primary text-primary-foreground'
               : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
           <Film className="h-3.5 w-3.5 shrink-0" />
-          <span>Video trên máy (.MP4)</span>
+          <span className="truncate">Video trên máy (.MP4)</span>
         </button>
         <button
           type="button"
@@ -416,17 +416,17 @@ export function VideoFirstDropzone({
           aria-selected={sourceMode === 'social'}
           disabled={studioBusy}
           onClick={() => setSourceMode('social')}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+          className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-full py-1.5 px-2 sm:px-3 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
             sourceMode === 'social'
               ? 'bg-primary text-primary-foreground'
               : 'text-on-surface-variant hover:text-on-surface'
           }`}
         >
           <Link2 className="h-3.5 w-3.5 shrink-0" />
-          <span>Tải từ TikTok / Douyin</span>
+          <span className="truncate">Tải TikTok / Douyin</span>
           {activeQueueCount + queuedCount > 0 ? (
             <span
-              className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] tabular-nums ${
+              className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] tabular-nums shrink-0 ${
                 sourceMode === 'social'
                   ? 'bg-primary-foreground/20 text-primary-foreground'
                   : 'bg-primary/20 text-primary'
@@ -450,7 +450,7 @@ export function VideoFirstDropzone({
           onClick={() => {
             if (!studioBusy) inputRef.current?.click();
           }}
-          className={`group flex cursor-pointer flex-col items-center justify-center gap-4 rounded-2xl border border-dashed px-6 py-10 text-center transition-colors ${
+          className={`group flex cursor-pointer flex-col items-center justify-center gap-3 sm:gap-4 rounded-2xl border border-dashed px-4 py-6 sm:px-6 sm:py-10 text-center transition-colors ${
             dragging
               ? 'border-primary bg-primary/5'
               : videoFile
@@ -467,15 +467,15 @@ export function VideoFirstDropzone({
             onChange={(e) => pickVideo(e.target.files?.[0] ?? null)}
           />
 
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-primary-container text-primary transition-transform group-hover:scale-105">
-            <Film className="h-7 w-7" />
+          <div className="flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full bg-primary-container text-primary transition-transform group-hover:scale-105">
+            <Film className="h-6 w-6 sm:h-7 sm:w-7" />
           </div>
 
           <div className="space-y-1.5 max-w-xl">
-            <h2 className="font-heading text-xl font-bold text-on-surface text-balance">
+            <h2 className="font-heading text-base sm:text-xl font-bold text-on-surface text-balance break-words">
               {videoFile
                 ? videoFile.name
-                : 'Kéo thả video .MP4 để tự tách & dịch phụ đề'}
+                : 'Chạm hoặc kéo thả video .MP4 để tách & dịch sub'}
             </h2>
             <p className="text-xs text-on-surface-variant text-pretty">
               {videoFile
@@ -485,29 +485,29 @@ export function VideoFirstDropzone({
           </div>
 
           {/* 3-Step Visual Pipeline Pills */}
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-3 py-1.5 font-mono text-[11px] font-medium text-on-surface">
-              <Cpu className="h-3.5 w-3.5 text-primary" />
+          <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 pt-1">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] font-medium text-on-surface">
+              <Cpu className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-primary" />
               1. ffmpeg.wasm 16kHz
             </span>
-            <ArrowRight className="h-3.5 w-3.5 text-on-surface-variant" />
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-3 py-1.5 font-mono text-[11px] font-medium text-on-surface">
-              <AudioLines className="h-3.5 w-3.5 text-sky-accent" />
+            <ArrowRight className="hidden sm:inline h-3.5 w-3.5 text-on-surface-variant" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] font-medium text-on-surface">
+              <AudioLines className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-sky-accent" />
               2. Groq Whisper ASR
             </span>
-            <ArrowRight className="h-3.5 w-3.5 text-on-surface-variant" />
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-3 py-1.5 font-mono text-[11px] font-medium text-on-surface">
-              <Sparkles className="h-3.5 w-3.5 text-coral" />
+            <ArrowRight className="hidden sm:inline h-3.5 w-3.5 text-on-surface-variant" />
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] font-medium text-on-surface">
+              <Sparkles className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-coral" />
               3. Gemini Ngữ cảnh
             </span>
           </div>
         </div>
       ) : (
         /* TikTok & Douyin No-Watermark Link Downloader */
-        <div className="rounded-2xl border border-outline-variant/70 bg-surface-lowest p-5 space-y-4">
+        <div className="rounded-2xl border border-outline-variant/70 bg-surface-lowest p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
           <div className="space-y-1">
-            <h2 className="font-heading text-lg font-bold text-on-surface flex items-center gap-2">
-              <Link2 className="h-4.5 w-4.5 text-primary shrink-0" />
+            <h2 className="font-heading text-base sm:text-lg font-bold text-on-surface flex items-center gap-2">
+              <Link2 className="h-4 w-4 sm:h-4.5 sm:w-4.5 text-primary shrink-0" />
               Tải video TikTok / Douyin không logo (No-Watermark)
             </h2>
             <p className="text-xs text-on-surface-variant leading-relaxed">
@@ -1011,7 +1011,7 @@ export function VideoFirstDropzone({
       ) : null}
 
       {/* Language Pair Selection (Multi-Language Auto-Caption + ZH->VI / ZH->EN-US) */}
-      <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-container p-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:gap-4 rounded-xl bg-surface-container p-3 sm:p-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <span className="text-xs font-semibold text-on-surface-variant">
             Ngôn ngữ nói trong video
@@ -1060,7 +1060,7 @@ export function VideoFirstDropzone({
       </div>
 
       {/* 3-Column Configuration Form */}
-      <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-container p-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:gap-4 rounded-xl bg-surface-container p-3 sm:p-4 sm:grid-cols-3">
         <label className="flex flex-col gap-1.5">
           <span className="text-xs font-semibold text-on-surface-variant">
             Tên dự án

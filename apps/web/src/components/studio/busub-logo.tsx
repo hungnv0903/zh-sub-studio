@@ -67,7 +67,7 @@ export function BuSubLogo({
             <span className="text-primary">Sub</span>
           </div>
           {subtitle && (
-            <span className="mt-0.5 text-[11px] font-medium text-on-surface-variant truncate max-w-[300px]">
+            <span className="mt-0.5 text-[11px] font-medium text-on-surface-variant truncate max-w-[140px] sm:max-w-[240px] lg:max-w-[300px]">
               {subtitle}
             </span>
           )}

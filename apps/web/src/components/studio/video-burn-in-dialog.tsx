@@ -494,8 +494,8 @@ export function VideoBurnInDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-xl max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden">
-        <DialogHeader className="shrink-0 px-5 pt-4 pb-3 pr-11 border-b border-outline-variant/60 space-y-2.5">
+      <DialogContent className="sm:max-w-xl max-h-[92dvh] flex flex-col p-0 gap-0 overflow-hidden">
+        <DialogHeader className="shrink-0 px-4 sm:px-5 pt-3.5 sm:pt-4 pb-2.5 sm:pb-3 pr-11 border-b border-outline-variant/60 space-y-2.5">
           <div className="space-y-1">
             <DialogTitle className="flex items-center gap-2 text-base font-heading">
               <Film className="size-4.5 text-primary shrink-0" />
@@ -521,17 +521,17 @@ export function VideoBurnInDialog({
               role="tab"
               aria-selected={activeTab === 'export'}
               onClick={() => setActiveTab('export')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-full py-1.5 px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'export'
                   ? 'bg-primary text-primary-foreground'
                   : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
               <Film className="h-3.5 w-3.5 shrink-0" />
-              <span>Xuất MP4</span>
+              <span className="truncate">Xuất MP4</span>
               {isUpToDateFullExport ? (
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                     activeTab === 'export' ? 'bg-primary-foreground' : 'bg-primary'
                   }`}
                 />
@@ -542,17 +542,17 @@ export function VideoBurnInDialog({
               role="tab"
               aria-selected={activeTab === 'youtube'}
               onClick={() => setActiveTab('youtube')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-full py-1.5 px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'youtube'
                   ? 'bg-primary text-primary-foreground'
                   : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              <span>SEO YouTube</span>
+              <span className="truncate">SEO YouTube</span>
               {ytMeta ? (
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${
+                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                     activeTab === 'youtube' ? 'bg-primary-foreground' : 'bg-primary'
                   }`}
                 />
@@ -563,21 +563,21 @@ export function VideoBurnInDialog({
               role="tab"
               aria-selected={activeTab === 'thumbnail'}
               onClick={() => setActiveTab('thumbnail')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-1.5 px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-full py-1.5 px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer ${
                 activeTab === 'thumbnail'
                   ? 'bg-primary text-primary-foreground'
                   : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
               <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>Ảnh bìa</span>
+              <span className="truncate">Ảnh bìa</span>
             </button>
           </div>
         </DialogHeader>
 
         {activeTab === 'export' ? (
           <>
-            <div className="flex-1 min-h-0 overflow-y-auto timeline-scrollbar px-5 py-3.5 space-y-3.5 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto timeline-scrollbar px-4 sm:px-5 py-3 sm:py-3.5 space-y-3.5 text-xs">
           <div className="rounded-xl border border-outline-variant bg-surface-container/70 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div className="truncate">
               <strong className="text-on-surface">Video:</strong>{' '}
@@ -664,15 +664,15 @@ export function VideoBurnInDialog({
           </div>
 
           {engine === 'hybrid' ? (
-            <div className="space-y-2 rounded-xl bg-surface-container p-3">
-              <div className="flex items-center justify-between gap-2">
+            <div className="space-y-2.5 rounded-xl bg-surface-container p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-on-surface-variant">Chất lượng hình ảnh</span>
-                <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-surface-low">
+                <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-full bg-surface-low">
                   <button
                     type="button"
                     disabled={running}
                     onClick={() => setQuality('high')}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                    className={`rounded-full px-2.5 sm:px-3 py-1 text-[11px] font-semibold cursor-pointer ${
                       quality === 'high'
                         ? 'bg-primary text-primary-foreground'
                         : 'text-on-surface-variant hover:text-on-surface'
@@ -684,7 +684,7 @@ export function VideoBurnInDialog({
                     type="button"
                     disabled={running}
                     onClick={() => setQuality('balanced')}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                    className={`rounded-full px-2.5 sm:px-3 py-1 text-[11px] font-semibold cursor-pointer ${
                       quality === 'balanced'
                         ? 'bg-primary text-primary-foreground'
                         : 'text-on-surface-variant hover:text-on-surface'
@@ -696,14 +696,14 @@ export function VideoBurnInDialog({
               </div>
 
               {canDownscale720p ? (
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-on-surface-variant">Độ phân giải</span>
-                  <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-surface-low">
+                  <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-full bg-surface-low">
                     <button
                       type="button"
                       disabled={running}
                       onClick={() => setResolution('original')}
-                      className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                      className={`rounded-full px-2.5 sm:px-3 py-1 text-[11px] font-semibold cursor-pointer ${
                         resolution === 'original'
                           ? 'bg-primary text-primary-foreground'
                           : 'text-on-surface-variant hover:text-on-surface'
@@ -715,7 +715,7 @@ export function VideoBurnInDialog({
                       type="button"
                       disabled={running}
                       onClick={() => setResolution('720p')}
-                      className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                      className={`rounded-full px-2.5 sm:px-3 py-1 text-[11px] font-semibold cursor-pointer ${
                         resolution === '720p'
                           ? 'bg-primary text-primary-foreground'
                           : 'text-on-surface-variant hover:text-on-surface'
@@ -727,14 +727,14 @@ export function VideoBurnInDialog({
                 </div>
               ) : null}
 
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-on-surface-variant">Khung hình</span>
-                <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-surface-low">
+                <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-full bg-surface-low">
                   <button
                     type="button"
                     disabled={running}
                     onClick={() => setFpsMode('auto30')}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                    className={`rounded-full px-2.5 sm:px-3 py-1 text-[11px] font-semibold cursor-pointer ${
                       fpsMode === 'auto30'
                         ? 'bg-primary text-primary-foreground'
                         : 'text-on-surface-variant hover:text-on-surface'
@@ -746,7 +746,7 @@ export function VideoBurnInDialog({
                     type="button"
                     disabled={running}
                     onClick={() => setFpsMode('source')}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer ${
+                    className={`rounded-full px-2.5 sm:px-3 py-1 text-[11px] font-semibold cursor-pointer ${
                       fpsMode === 'source'
                         ? 'bg-primary text-primary-foreground'
                         : 'text-on-surface-variant hover:text-on-surface'
@@ -871,7 +871,7 @@ export function VideoBurnInDialog({
           ) : null}
         </div>
 
-        <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none border-t border-outline-variant/60 bg-muted/40 px-5 py-3 gap-2 flex-wrap sm:flex-nowrap">
+        <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none border-t border-outline-variant/60 bg-muted/40 px-4 sm:px-5 py-2.5 sm:py-3 gap-2 flex-wrap sm:flex-nowrap">
           {running ? (
             <>
               <Button
@@ -959,7 +959,7 @@ export function VideoBurnInDialog({
           </>
         ) : activeTab === 'youtube' ? (
           <>
-            <div className="flex-1 min-h-0 overflow-y-auto timeline-scrollbar px-5 py-3.5 space-y-3.5 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto timeline-scrollbar px-4 sm:px-5 py-3 sm:py-3.5 space-y-3.5 text-xs">
               {/* Format + Tone Controls */}
               <div className="rounded-xl border border-outline-variant bg-surface-container/70 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1250,7 +1250,7 @@ export function VideoBurnInDialog({
               ) : null}
             </div>
 
-            <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none border-t border-outline-variant/60 bg-muted/40 px-5 py-3 gap-2 flex-wrap sm:flex-nowrap">
+            <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none border-t border-outline-variant/60 bg-muted/40 px-4 sm:px-5 py-2.5 sm:py-3 gap-2 flex-wrap sm:flex-nowrap">
               <Button
                 type="button"
                 variant="outline"

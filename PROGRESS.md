@@ -20,6 +20,7 @@
 | Đợt hoàn thiện **Social Downloader & Azure AI Dubbing** | Tải TikTok/Douyin không logo (Turbo 4 luồng vượt bóp CDN, chọn `Gốc`/`1080p`/`720p`, tiền tố `BuSub_`, Danh sách tải song song 1 nguồn duy nhất, chống trùng Studio), Lồng tiếng AI chạy ngầm toàn cục & **Microsoft Azure Speech Free F0** | 🟢 Hoàn thành | `2026-12-28` |
 | Đợt tối ưu **Fast Hybrid GPU Export** | Chuyển xuất video Hybrid sang **Web Worker + Mediabunny** (giải mã & mã hóa WebCodecs tuần tự không seek `<video>`, ghép/trộn audio 1 lượt bỏ qua `ffmpeg.wasm`, cache lớp phụ đề + tiêu đề + blur vùng cắt `1/4`, tùy chọn `720p Nhanh` & `Tối đa 30 fps`, hiển thị tốc độ `fps` & `ETA`) cho mọi video ngắn và dài | 🟢 Hoàn thành | `2026-12-31` |
 | Đợt nâng cấp **Ngắt câu AI 3 tầng & Đa ngôn ngữ (`en-US` + Auto-Caption)** | Ngắt câu & thêm dấu câu thông minh 3 tầng sau ASR (Whisper prompt đa ngôn ngữ, Smart Lookback Split theo khoảng nghỉ & trợ từ, AI Semantic Re-Segmentation + khớp ngược mốc thời gian + nút `Ngắt câu AI`), Tạo phụ đề cùng ngôn ngữ không dịch (`ZH`/`VI`/`EN`/`Auto`), Dịch + Glossary + Rewrite + SEO + 5 giọng Lồng tiếng **Anh-Mỹ (`en-US`)** | 🟢 Hoàn thành | `2027-01-01` |
+| Đợt hoàn thiện **Giao diện Mobile toàn ứng dụng (CapCut-style)** | Responsive toàn diện (`< 1024px`, giữ nguyên 100% Desktop `lg:`): Auth 1 cột tối ưu mobile, Header gọn 1 dòng + Bottom Sheet Menu + Drawer Dự án trượt ngang, Studio NLE kiểu CapCut (ghim Video trên cùng, kéo thả cảm ứng `touch-none`, bật/tắt Waveform Timeline, thanh 7 tab công cụ cố định dưới đáy + `safe-area-inset-bottom`), tối ưu Dropzone, Timeline & toàn bộ Modals | 🟢 Hoàn thành | `2027-01-01` |
 | Giai đoạn mở rộng (**S1–S2 & D4**) | Đăng trực tiếp **YouTube (Shorts/Video)** & **Facebook Fanpage Reels**, Lồng tiếng AI đa nhân vật / cao cấp (chi tiết tại `docs/ke_hoach_mo_rong.md`) | ⏳ Kế hoạch | — |
 
 ---
@@ -407,27 +408,6 @@
 
 ---
 
-### 2027-01-01
-**Mục tiêu:** Khắc phục triệt để lỗi ngắt câu/tách dòng phụ đề bất hợp lý sau ASR (đoạn thoại nhanh không dấu câu bị cắt cứng 16 chữ) và mở rộng BuSub hỗ trợ **Tạo phụ đề cùng ngôn ngữ từ tiếng trong video (Auto-Caption)** + trọn bộ **Tiếng Trung → Tiếng Anh-Mỹ (`en-US`)** (Dịch, Glossary, Rewrite, Lồng tiếng AI & SEO YouTube).
-
-#### Hoàn thành
-- [x] **Kiến trúc ngắt câu & tách dòng thông minh 3 tầng sau ASR (`apps/api/src/asr/`):**
-  - **Tầng 1 (`asr.service.ts`):** Bổ sung `prompt` gợi ý dấu câu chuẩn theo ngôn ngữ nguồn (`zh` Giản thể `，。！？`, `vi`, `en`) và hỗ trợ `auto` (tự nhận diện ngôn ngữ nói) trên Groq Whisper + trả về raw `words` timestamps cho Tầng 3.
-  - **Tầng 2 (`asr-normalizer.ts` & `gemini-asr-fallback.ts`):** Thay cơ chế cắt cứng 16 ký tự bằng **Smart Lookback Split** (cửa sổ mềm `16–22` chữ cho CJK và `38–48` ký tự cho Latin `vi`/`en` không cắt giữa từ), chấm điểm điểm ngắt theo dấu câu → khoảng nghỉ nhỏ `>= 100ms` → trợ từ kết câu tiếng Trung (`呢`, `吗`, `吧`, `啊`, `了`...) + đại từ mở vế mới (`我`, `你`, `他`, `那`, `这`).
-  - **Tầng 3 (`subtitle-resegmenter.service.ts`):** Tạo `SubtitleResegmenterService` + `buildCharTimelineFromWords` / `buildCharTimelineFromCues` / `alignSentencesToCharTimeline` (tuân thủ nghiêm ngặt Timestamp Isolation — chỉ gửi chuỗi văn bản thuần không kèm mốc thời gian sang Gemini, khớp ngược từng ký tự về đúng `startMs`/`endMs` gốc với cơ chế chống lệch/hallucination fallback an toàn về Tầng 2).
-  - Chạy tự động ngay sau ASR trong `ProjectsService.createFromAudio` và bổ sung endpoint `POST /projects/:id/resegment` cùng nút **`Ngắt câu AI`** (hỗ trợ `Ctrl+Z/Ctrl+Y`) ngay trong thanh công cụ Studio (`studio-nle-workspace.tsx`).
-- [x] **Tạo phụ đề gốc không dịch (Auto-Caption) & Dịch Trung → Anh-Mỹ (`en-US`):**
-  - Mở rộng schema & DTO (`project.schema.ts`, `project.dto.ts`, `subtitle.types.ts`) với `sourceLanguage` (`'zh' | 'vi' | 'en' | 'auto'`, mặc định `'zh'`) và `targetLanguage` (`'vi' | 'en-US' | 'none'`, mặc định `'vi'`), tương thích ngược 100% dự án cũ; chế độ `'none'` tự điền phụ đề gốc hoàn chỉnh & tắt cảnh báo `UNTRANSLATED_HANZI` trên cả API & Web linter (`allowHanzi`).
-  - Nâng cấp trọn bộ AI Backend (`translation-presets.ts`, `gemini-translator.service.ts`, `fallback-translator.service.ts`, `glossary-extractor.service.ts`, `inline-rewrite.service.ts`, `youtube-metadata.service.ts`, `translation.processor.ts`) hỗ trợ văn phong **American English (`en-US`)** tự nhiên theo từng thể loại.
-  - Mở rộng `DubbingService` (`dubbing.service.ts` + `subtitle-style.ts` + `dubbing-engine.ts`) thêm **5 giọng Anh-Mỹ miễn phí** (`en_us_jenny`, `en_us_aria`, `en_us_guy`, `en_us_davis`, `google_en_female`) với SSML `xml:lang='en-US'` chuẩn cho Azure Speech Free F0 / Edge-TTS và Google TTS `tl=en`.
-  - Cập nhật giao diện `video-first-dropzone.tsx`, `upload-dialog.tsx`, `subtitle-studio.tsx`, `studio-nle-workspace.tsx` (chọn cặp ngôn ngữ nguồn/đích, nút đổi ngôn ngữ đích nhanh trong Studio, nút `Ngắt câu AI`, sắp xếp ưu tiên giọng Mỹ + gợi ý 1 chạm cho dự án `en-US`) và badge ngôn ngữ (`ZH→EN`, `SUB VI`, `AUTO-SUB`) trên `project-library-panel.tsx`.
-
-#### Kết quả kiểm chứng (`2027-01-01`)
-- `apps/api`: `vitest` (**17/17 files · 87/87 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
-- `apps/web`: `vitest` (**4/4 files · 19/19 tests**), `tsc --noEmit`, `eslint` & `next build` production → **PASS (0 lỗi, 0 cảnh báo)**.
-
----
-
 ### 2026-12-31
 **Mục tiêu:** Tối ưu mạnh tốc độ xuất video chế độ **Hybrid (GPU + Audio)** cho mọi video (cả clip ngắn 10–60s lẫn video dài 10+ phút), giảm RAM đỉnh và tránh bóp tốc độ khi chuyển tab.
 
@@ -458,7 +438,7 @@
 ---
 
 ### 2027-01-01
-**Mục tiêu:** Khắc phục triệt để lỗi ngắt câu/tách dòng phụ đề bất hợp lý sau ASR (đoạn thoại nhanh không dấu câu bị cắt cứng 16 chữ) và mở rộng BuSub hỗ trợ **Tạo phụ đề cùng ngôn ngữ từ tiếng trong video (Auto-Caption)** + trọn bộ **Tiếng Trung → Tiếng Anh-Mỹ (`en-US`)** (Dịch, Glossary, Rewrite, Lồng tiếng AI & SEO YouTube).
+**Mục tiêu:** Khắc phục triệt để lỗi ngắt câu/tách dòng phụ đề bất hợp lý sau ASR (đoạn thoại nhanh không dấu câu bị cắt cứng 16 chữ), mở rộng hỗ trợ **Auto-Caption** + **Tiếng Trung → Tiếng Anh-Mỹ (`en-US`)**, và thiết kế trọn bộ **Giao diện Mobile kiểu CapCut** cho toàn bộ ứng dụng web.
 
 #### Hoàn thành
 - [x] **Kiến trúc ngắt câu & tách dòng thông minh 3 tầng sau ASR (`apps/api/src/asr/`):**
@@ -471,7 +451,12 @@
   - Nâng cấp trọn bộ AI Backend (`translation-presets.ts`, `gemini-translator.service.ts`, `fallback-translator.service.ts`, `glossary-extractor.service.ts`, `inline-rewrite.service.ts`, `youtube-metadata.service.ts`, `translation.processor.ts`) hỗ trợ văn phong **American English (`en-US`)** tự nhiên theo từng thể loại.
   - Mở rộng `DubbingService` (`dubbing.service.ts` + `subtitle-style.ts` + `dubbing-engine.ts`) thêm **5 giọng Anh-Mỹ miễn phí** (`en_us_jenny`, `en_us_aria`, `en_us_guy`, `en_us_davis`, `google_en_female`) với SSML `xml:lang='en-US'` chuẩn cho Azure Speech Free F0 / Edge-TTS và Google TTS `tl=en`.
   - Cập nhật giao diện `video-first-dropzone.tsx`, `upload-dialog.tsx`, `subtitle-studio.tsx`, `studio-nle-workspace.tsx` (chọn cặp ngôn ngữ nguồn/đích, nút đổi ngôn ngữ đích nhanh trong Studio, nút `Ngắt câu AI`, sắp xếp ưu tiên giọng Mỹ + gợi ý 1 chạm cho dự án `en-US`) và badge ngôn ngữ (`ZH→EN`, `SUB VI`, `AUTO-SUB`) trên `project-library-panel.tsx`.
+- [x] **Giao diện Mobile toàn ứng dụng theo phong cách CapCut (`apps/web`, giữ nguyên 100% Desktop `lg:` ≥ 1024px):**
+  - **Nền tảng Viewport, Cảm ứng & Modal (`layout.tsx`, `globals.css`, `dialog.tsx`, `busub-logo.tsx`, `auth-screen.tsx`):** Bổ sung `viewportFit: 'cover'`, tiện ích `.no-scrollbar` & `.pb-safe` (`env(safe-area-inset-bottom)`), tăng kích thước nút kéo `input[type="range"]` cho màn hình cảm ứng (`@media (pointer: coarse)`), giới hạn khung modal `max-w-[calc(100vw-1rem)] max-h-[92dvh] overflow-y-auto` và chuyển màn hình Đăng nhập/Đăng ký sang bố cục 1 cột gọn trên di động.
+  - **Header di động, Bottom Sheet Menu & Drawer Thư viện dự án (`subtitle-studio.tsx`, `project-library-panel.tsx`):** Dùng `100dvh` tránh lỗi thanh địa chỉ trình duyệt mobile; thêm Header mobile 1 hàng gọn (nút quay lại, nút mở Drawer `Dự án (N)` có chấm trạng thái chạy ngầm, nút `Lưu`/`Xuất` và `Menu` dạng Bottom Sheet chứa Bộ phim, Dịch hàng loạt, BYOK, Tải `.srt/.ass`, Đăng xuất).
+  - **Studio NLE kiểu CapCut trên di động (`studio-nle-workspace.tsx`):** Ghim khung xem trước video ở trên (`h-[28dvh]` tối ưu tỷ lệ), thêm `touch-none` + mở rộng điểm chạm cho khung che sub Blur/Solid, 8 tay nắm co giãn, Logo và nút kéo vị trí sub (`opacity-75 lg:opacity-0`); thanh 7 tab cố định dưới đáy (`Sub`, `Từ điển`, `Preset`, `Che sub`, `Chữ`, `Hiệu ứng`, `Giọng`) đồng bộ trạng thái 2 chiều với Desktop và nút 1 chạm bật/tắt Waveform Timeline.
+  - **Tinh chỉnh Timeline, Dropzone & Hộp thoại Xuất (`waveform-timeline.tsx`, `video-first-dropzone.tsx`, `video-burn-in-dialog.tsx`):** Thanh công cụ timeline trượt ngang gọn không vỡ hàng, Dropzone & Social Downloader co giãn sạch ở bề rộng `360px–390px`, modal Xuất MP4 / SEO YouTube / Ảnh bìa dùng `max-h-[92dvh]` và tự xuống hàng mượt cho các nhóm nút chọn chất lượng/độ phân giải/khung hình.
 
 #### Kết quả kiểm chứng (`2027-01-01`)
 - `apps/api`: `vitest` (**17/17 files · 87/87 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
-- `apps/web`: `vitest` (**4/4 files · 19/19 tests**), `tsc --noEmit`, `eslint` & `next build` production → **PASS (0 lỗi, 0 cảnh báo)**.
+- `apps/web`: `vitest` (**4/4 files · 19/19 tests**), `tsc --noEmit`, `eslint` & `next build` production (Turbopack, `6/6` pages) → **PASS (0 lỗi, 0 cảnh báo)**.

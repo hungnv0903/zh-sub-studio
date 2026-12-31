@@ -438,11 +438,11 @@ export function WaveformTimeline({
   return (
     <section
       ref={timelineSectionRef}
-      className="shrink-0 bg-surface-low border-t border-outline-variant/70 px-2.5 py-1 space-y-1"
+      className="shrink-0 bg-surface-low border-t border-outline-variant/70 px-2 sm:px-2.5 py-1 space-y-1"
     >
       {/* Compact Timeline Toolbar */}
-      <div className="flex items-center justify-between gap-2 min-h-[26px]">
-        <div className="flex items-center gap-1 overflow-x-auto">
+      <div className="flex items-center justify-between gap-1.5 sm:gap-2 min-h-[26px]">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0">
           {onUndo && onRedo ? (
             <>
               <button
@@ -534,7 +534,7 @@ export function WaveformTimeline({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           {activeCue ? (
             <span className="font-mono text-[11px] text-primary tabular-nums hidden sm:inline">
               #{activeCue.id} ({msToSrtTime(activeCue.startMs).slice(3, 11)} -{' '}
@@ -543,7 +543,7 @@ export function WaveformTimeline({
           ) : null}
 
           <div
-            className="flex items-center gap-1 text-on-surface-variant"
+            className="flex items-center gap-0.5 sm:gap-1 text-on-surface-variant"
             title="Giữ Ctrl + lăn chuột trên timeline để kéo dài / thu ngắn (lăn chuột thường để trượt ngang)"
           >
             <span className="hidden md:inline text-[10px] text-on-surface-variant/70 mr-1">
@@ -559,7 +559,7 @@ export function WaveformTimeline({
             >
               <ZoomOut className="h-3 w-3" />
             </button>
-            <span className="w-12 text-center font-mono text-[11px] tabular-nums">
+            <span className="w-10 sm:w-12 text-center font-mono text-[10px] sm:text-[11px] tabular-nums">
               {zoom}px/s
             </span>
             <button
@@ -616,7 +616,7 @@ export function WaveformTimeline({
           <div className="flex items-stretch">
             {/* Compact left track labels when AI Dubbing track is active */}
             {hasDubbingTrack ? (
-              <div className="w-[62px] shrink-0 mr-1.5 pr-1.5 border-r border-outline-variant/50 flex flex-col justify-between select-none">
+              <div className="w-[50px] sm:w-[62px] shrink-0 mr-1 sm:mr-1.5 pr-1 sm:pr-1.5 border-r border-outline-variant/50 flex flex-col justify-between select-none">
                 <div className="h-[50px] flex items-end pb-2">
                   <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-on-surface-variant">
                     <Captions className="h-3 w-3 text-primary shrink-0" />

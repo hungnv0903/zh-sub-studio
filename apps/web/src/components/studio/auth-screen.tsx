@@ -96,7 +96,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
   }
 
   return (
-    <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-4 lg:p-8 relative overflow-hidden">
+    <div className="min-h-[100dvh] bg-surface text-on-surface flex items-center justify-center p-3 sm:p-4 lg:p-8 relative overflow-hidden">
       {/* Subtle ambient glows */}
       <div
         aria-hidden="true"
@@ -108,8 +108,8 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
       />
 
       <div className="relative z-10 w-full max-w-[980px] grid grid-cols-1 lg:grid-cols-12 rounded-2xl bg-surface-low border border-outline-variant overflow-hidden shadow-2xl">
-        {/* Left brand showcase */}
-        <div className="lg:col-span-6 p-8 lg:p-10 bg-surface-lowest border-b lg:border-b-0 lg:border-r border-outline-variant flex flex-col justify-between gap-8">
+        {/* Left brand showcase (Desktop only — mobile stays ultra-compact above the fold) */}
+        <div className="hidden lg:flex lg:col-span-6 p-8 lg:p-10 bg-surface-lowest border-r border-outline-variant flex-col justify-between gap-8">
           <div className="space-y-6">
             <BuSubLogo
               size="lg"
@@ -178,10 +178,18 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
         </div>
 
         {/* Right auth form */}
-        <div className="lg:col-span-6 p-8 lg:p-10 flex flex-col justify-center">
-          <div className="w-full max-w-sm mx-auto space-y-6">
-            <div className="space-y-1.5">
-              <h2 className="font-heading text-2xl font-bold text-on-surface">
+        <div className="lg:col-span-6 p-5 sm:p-8 lg:p-10 flex flex-col justify-center">
+          <div className="w-full max-w-sm mx-auto space-y-5 sm:space-y-6">
+            {/* Compact mobile brand header */}
+            <div className="flex flex-col items-center text-center gap-2 lg:hidden">
+              <BuSubLogo
+                size="md"
+                subtitle="Studio dịch sub & lồng tiếng AI"
+              />
+            </div>
+
+            <div className="space-y-1.5 text-center lg:text-left">
+              <h2 className="font-heading text-xl sm:text-2xl font-bold text-on-surface">
                 {mode === 'login' ? 'Chào mừng trở lại' : 'Tạo tài khoản BuSub'}
               </h2>
               <p className="text-sm text-on-surface-variant">
@@ -363,6 +371,11 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                 {mode === 'login' ? 'Đăng ký ngay' : 'Đăng nhập'}
               </button>
             </p>
+
+            <div className="flex items-center justify-center gap-1.5 text-[11px] text-on-surface-variant/85 pt-1 lg:hidden">
+              <ShieldCheck className="h-3.5 w-3.5 text-success shrink-0" />
+              <span>Video 100% cục bộ · BYOK an toàn</span>
+            </div>
           </div>
         </div>
       </div>
