@@ -225,4 +225,31 @@ describe('DubbingService', () => {
     expect(edgeRes.provider).toBe('edge');
     expect(edgeRes.buffer.toString()).toBe('edge-backup-mp3');
   });
+
+  it('supports US English (en-US) voice presets with en-US SSML locale for Azure/Edge TTS', async () => {
+    const enSsml = buildAzureSsml('Hello America!', {
+      voice: 'en-US-GuyNeural',
+      rate: '+0%',
+      pitch: '+0Hz',
+      locale: 'en-US',
+    });
+    expect(enSsml).toContain("xml:lang='en-US'");
+    expect(enSsml).toContain('en-US-GuyNeural');
+
+    const mockEngine: TtsEngine = {
+      synthesizeMp3: vi.fn(async () => Buffer.from('en-us-mp3')),
+    };
+    const service = new DubbingService(mockEngine, mockGoogle);
+    const voices = service.listVoices();
+    expect(voices.some((v) => v.id === 'en_us_jenny' && v.locale === 'en-US')).toBe(true);
+    expect(voices.some((v) => v.id === 'en_us_guy' && v.locale === 'en-US')).toBe(true);
+
+    const res = await service.synthesizeText({
+      text: 'This is insane!',
+      voice: 'en_us_aria',
+      allowFallback: false,
+    });
+    expect(res.voice).toBe('en-US-AriaNeural');
+    expect(res.presetId).toBe('en_us_aria');
+  });
 });

@@ -36,7 +36,12 @@ import {
   type CachedProjectFlags,
   type StoredExportCache,
 } from '@/lib/local-media-store';
-import type { ProjectStatus, ProjectSummary, SeriesItem } from '@/lib/types';
+import {
+  formatProjectLanguageBadge,
+  type ProjectStatus,
+  type ProjectSummary,
+  type SeriesItem,
+} from '@/lib/types';
 
 type HomeStatusFilter = 'all' | 'completed' | 'draft';
 
@@ -544,6 +549,15 @@ export function ProjectLibraryPanel({
                           >
                             {meta.label}
                           </span>
+                          {(project.sourceLanguage && project.sourceLanguage !== 'zh') ||
+                          (project.targetLanguage && project.targetLanguage !== 'vi') ? (
+                            <span className="rounded-full bg-surface-highest text-on-surface px-1.5 py-0.5 text-[9px] font-mono font-semibold">
+                              {formatProjectLanguageBadge(
+                                project.sourceLanguage,
+                                project.targetLanguage,
+                              )}
+                            </span>
+                          ) : null}
                           {isDubbingThis ? (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-coral/20 text-coral px-1.5 py-0.5 text-[9px] font-semibold">
                               <Loader2 className="h-2.5 w-2.5 animate-spin" />

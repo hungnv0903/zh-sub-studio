@@ -115,16 +115,28 @@ export class FallbackTranslatorService {
       )
       .join('\n');
 
-    const systemPrompt = [
-      `Bạn là biên dịch viên phụ đề Trung -> Việt. Thể loại: ${preset.label}.`,
-      preset.systemGuidance,
-      'CHỈ trả về JSON array hợp lệ dạng [{"id": number, "vi": string}]. Không giải thích thêm.',
-      'Giữ nguyên chính xác từng id, không sót chữ Hán.',
-      glossaryText ? `TỪ ĐIỂN:\n${glossaryText}` : '',
-      pronounText ? `XƯNG HÔ:\n${pronounText}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const isEnUs = options.targetLanguage === 'en-US';
+    const systemPrompt = isEnUs
+      ? [
+          `You are a professional subtitle translator into natural American English (en-US). Genre: ${preset.enUsLabel}.`,
+          preset.enUsGuidance,
+          'Return ONLY a valid JSON array matching [{"id": number, "vi": string}]. No extra commentary.',
+          'Preserve every exact id, put the American English translation in "vi", leave ZERO Hanzi characters.',
+          glossaryText ? `GLOSSARY:\n${glossaryText}` : '',
+          pronounText ? `ADDRESS RULES:\n${pronounText}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
+          `Bạn là biên dịch viên phụ đề Trung -> Việt. Thể loại: ${preset.label}.`,
+          preset.systemGuidance,
+          'CHỈ trả về JSON array hợp lệ dạng [{"id": number, "vi": string}]. Không giải thích thêm.',
+          'Giữ nguyên chính xác từng id, không sót chữ Hán.',
+          glossaryText ? `TỪ ĐIỂN:\n${glossaryText}` : '',
+          pronounText ? `XƯNG HÔ:\n${pronounText}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
 
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];

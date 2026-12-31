@@ -19,6 +19,7 @@
 | Đợt hoàn thiện **Production & Studio NLE Pro** | Deploy Vercel + Render, Swagger API, Ghi nhớ mật khẩu AES-GCM, Xuất video chạy ngầm, Lồng tiếng đồng nhất 1 giọng, Undo/Redo toàn Studio, Bật/tắt dòng sub, Nghe thử 1 đoạn, Đường gióng CapCut & Tab **Hiệu ứng** video | 🟢 Hoàn thành | `2026-12-27` |
 | Đợt hoàn thiện **Social Downloader & Azure AI Dubbing** | Tải TikTok/Douyin không logo (Turbo 4 luồng vượt bóp CDN, chọn `Gốc`/`1080p`/`720p`, tiền tố `BuSub_`, Danh sách tải song song 1 nguồn duy nhất, chống trùng Studio), Lồng tiếng AI chạy ngầm toàn cục & **Microsoft Azure Speech Free F0** | 🟢 Hoàn thành | `2026-12-28` |
 | Đợt tối ưu **Fast Hybrid GPU Export** | Chuyển xuất video Hybrid sang **Web Worker + Mediabunny** (giải mã & mã hóa WebCodecs tuần tự không seek `<video>`, ghép/trộn audio 1 lượt bỏ qua `ffmpeg.wasm`, cache lớp phụ đề + tiêu đề + blur vùng cắt `1/4`, tùy chọn `720p Nhanh` & `Tối đa 30 fps`, hiển thị tốc độ `fps` & `ETA`) cho mọi video ngắn và dài | 🟢 Hoàn thành | `2026-12-31` |
+| Đợt nâng cấp **Ngắt câu AI 3 tầng & Đa ngôn ngữ (`en-US` + Auto-Caption)** | Ngắt câu & thêm dấu câu thông minh 3 tầng sau ASR (Whisper prompt đa ngôn ngữ, Smart Lookback Split theo khoảng nghỉ & trợ từ, AI Semantic Re-Segmentation + khớp ngược mốc thời gian + nút `Ngắt câu AI`), Tạo phụ đề cùng ngôn ngữ không dịch (`ZH`/`VI`/`EN`/`Auto`), Dịch + Glossary + Rewrite + SEO + 5 giọng Lồng tiếng **Anh-Mỹ (`en-US`)** | 🟢 Hoàn thành | `2027-01-01` |
 | Giai đoạn mở rộng (**S1–S2 & D4**) | Đăng trực tiếp **YouTube (Shorts/Video)** & **Facebook Fanpage Reels**, Lồng tiếng AI đa nhân vật / cao cấp (chi tiết tại `docs/ke_hoach_mo_rong.md`) | ⏳ Kế hoạch | — |
 
 ---
@@ -406,6 +407,27 @@
 
 ---
 
+### 2027-01-01
+**Mục tiêu:** Khắc phục triệt để lỗi ngắt câu/tách dòng phụ đề bất hợp lý sau ASR (đoạn thoại nhanh không dấu câu bị cắt cứng 16 chữ) và mở rộng BuSub hỗ trợ **Tạo phụ đề cùng ngôn ngữ từ tiếng trong video (Auto-Caption)** + trọn bộ **Tiếng Trung → Tiếng Anh-Mỹ (`en-US`)** (Dịch, Glossary, Rewrite, Lồng tiếng AI & SEO YouTube).
+
+#### Hoàn thành
+- [x] **Kiến trúc ngắt câu & tách dòng thông minh 3 tầng sau ASR (`apps/api/src/asr/`):**
+  - **Tầng 1 (`asr.service.ts`):** Bổ sung `prompt` gợi ý dấu câu chuẩn theo ngôn ngữ nguồn (`zh` Giản thể `，。！？`, `vi`, `en`) và hỗ trợ `auto` (tự nhận diện ngôn ngữ nói) trên Groq Whisper + trả về raw `words` timestamps cho Tầng 3.
+  - **Tầng 2 (`asr-normalizer.ts` & `gemini-asr-fallback.ts`):** Thay cơ chế cắt cứng 16 ký tự bằng **Smart Lookback Split** (cửa sổ mềm `16–22` chữ cho CJK và `38–48` ký tự cho Latin `vi`/`en` không cắt giữa từ), chấm điểm điểm ngắt theo dấu câu → khoảng nghỉ nhỏ `>= 100ms` → trợ từ kết câu tiếng Trung (`呢`, `吗`, `吧`, `啊`, `了`...) + đại từ mở vế mới (`我`, `你`, `他`, `那`, `这`).
+  - **Tầng 3 (`subtitle-resegmenter.service.ts`):** Tạo `SubtitleResegmenterService` + `buildCharTimelineFromWords` / `buildCharTimelineFromCues` / `alignSentencesToCharTimeline` (tuân thủ nghiêm ngặt Timestamp Isolation — chỉ gửi chuỗi văn bản thuần không kèm mốc thời gian sang Gemini, khớp ngược từng ký tự về đúng `startMs`/`endMs` gốc với cơ chế chống lệch/hallucination fallback an toàn về Tầng 2).
+  - Chạy tự động ngay sau ASR trong `ProjectsService.createFromAudio` và bổ sung endpoint `POST /projects/:id/resegment` cùng nút **`Ngắt câu AI`** (hỗ trợ `Ctrl+Z/Ctrl+Y`) ngay trong thanh công cụ Studio (`studio-nle-workspace.tsx`).
+- [x] **Tạo phụ đề gốc không dịch (Auto-Caption) & Dịch Trung → Anh-Mỹ (`en-US`):**
+  - Mở rộng schema & DTO (`project.schema.ts`, `project.dto.ts`, `subtitle.types.ts`) với `sourceLanguage` (`'zh' | 'vi' | 'en' | 'auto'`, mặc định `'zh'`) và `targetLanguage` (`'vi' | 'en-US' | 'none'`, mặc định `'vi'`), tương thích ngược 100% dự án cũ; chế độ `'none'` tự điền phụ đề gốc hoàn chỉnh & tắt cảnh báo `UNTRANSLATED_HANZI` trên cả API & Web linter (`allowHanzi`).
+  - Nâng cấp trọn bộ AI Backend (`translation-presets.ts`, `gemini-translator.service.ts`, `fallback-translator.service.ts`, `glossary-extractor.service.ts`, `inline-rewrite.service.ts`, `youtube-metadata.service.ts`, `translation.processor.ts`) hỗ trợ văn phong **American English (`en-US`)** tự nhiên theo từng thể loại.
+  - Mở rộng `DubbingService` (`dubbing.service.ts` + `subtitle-style.ts` + `dubbing-engine.ts`) thêm **5 giọng Anh-Mỹ miễn phí** (`en_us_jenny`, `en_us_aria`, `en_us_guy`, `en_us_davis`, `google_en_female`) với SSML `xml:lang='en-US'` chuẩn cho Azure Speech Free F0 / Edge-TTS và Google TTS `tl=en`.
+  - Cập nhật giao diện `video-first-dropzone.tsx`, `upload-dialog.tsx`, `subtitle-studio.tsx`, `studio-nle-workspace.tsx` (chọn cặp ngôn ngữ nguồn/đích, nút đổi ngôn ngữ đích nhanh trong Studio, nút `Ngắt câu AI`, sắp xếp ưu tiên giọng Mỹ + gợi ý 1 chạm cho dự án `en-US`) và badge ngôn ngữ (`ZH→EN`, `SUB VI`, `AUTO-SUB`) trên `project-library-panel.tsx`.
+
+#### Kết quả kiểm chứng (`2027-01-01`)
+- `apps/api`: `vitest` (**17/17 files · 87/87 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
+- `apps/web`: `vitest` (**4/4 files · 19/19 tests**), `tsc --noEmit`, `eslint` & `next build` production → **PASS (0 lỗi, 0 cảnh báo)**.
+
+---
+
 ### 2026-12-31
 **Mục tiêu:** Tối ưu mạnh tốc độ xuất video chế độ **Hybrid (GPU + Audio)** cho mọi video (cả clip ngắn 10–60s lẫn video dài 10+ phút), giảm RAM đỉnh và tránh bóp tốc độ khi chuyển tab.
 
@@ -432,3 +454,24 @@
 - `npm --prefix apps/web run lint` → **PASS** (0 lỗi, 0 cảnh báo).
 - `npm --prefix apps/web run build` (`next build`, Turbopack production) → **PASS** (compiled `3.8s`, `6/6` pages, 0 lỗi).
 - Đã push toàn bộ lên nhánh `main` để Vercel (https://busub.vercel.app) & Render (https://busub.onrender.com) tự động deploy bản Production mới.
+
+---
+
+### 2027-01-01
+**Mục tiêu:** Khắc phục triệt để lỗi ngắt câu/tách dòng phụ đề bất hợp lý sau ASR (đoạn thoại nhanh không dấu câu bị cắt cứng 16 chữ) và mở rộng BuSub hỗ trợ **Tạo phụ đề cùng ngôn ngữ từ tiếng trong video (Auto-Caption)** + trọn bộ **Tiếng Trung → Tiếng Anh-Mỹ (`en-US`)** (Dịch, Glossary, Rewrite, Lồng tiếng AI & SEO YouTube).
+
+#### Hoàn thành
+- [x] **Kiến trúc ngắt câu & tách dòng thông minh 3 tầng sau ASR (`apps/api/src/asr/`):**
+  - **Tầng 1 (`asr.service.ts`):** Bổ sung `prompt` gợi ý dấu câu chuẩn theo ngôn ngữ nguồn (`zh` Giản thể `，。！？`, `vi`, `en`) và hỗ trợ `auto` (tự nhận diện ngôn ngữ nói) trên Groq Whisper + trả về raw `words` timestamps cho Tầng 3.
+  - **Tầng 2 (`asr-normalizer.ts` & `gemini-asr-fallback.ts`):** Thay cơ chế cắt cứng 16 ký tự bằng **Smart Lookback Split** (cửa sổ mềm `16–22` chữ cho CJK và `38–48` ký tự cho Latin `vi`/`en` không cắt giữa từ), chấm điểm điểm ngắt theo dấu câu → khoảng nghỉ nhỏ `>= 100ms` → trợ từ kết câu tiếng Trung (`呢`, `吗`, `吧`, `啊`, `了`...) + đại từ mở vế mới (`我`, `你`, `他`, `那`, `这`).
+  - **Tầng 3 (`subtitle-resegmenter.service.ts`):** Tạo `SubtitleResegmenterService` + `buildCharTimelineFromWords` / `buildCharTimelineFromCues` / `alignSentencesToCharTimeline` (tuân thủ nghiêm ngặt Timestamp Isolation — chỉ gửi chuỗi văn bản thuần không kèm mốc thời gian sang Gemini, khớp ngược từng ký tự về đúng `startMs`/`endMs` gốc với cơ chế chống lệch/hallucination fallback an toàn về Tầng 2).
+  - Chạy tự động ngay sau ASR trong `ProjectsService.createFromAudio` và bổ sung endpoint `POST /projects/:id/resegment` cùng nút **`Ngắt câu AI`** (hỗ trợ `Ctrl+Z/Ctrl+Y`) ngay trong thanh công cụ Studio (`studio-nle-workspace.tsx`).
+- [x] **Tạo phụ đề gốc không dịch (Auto-Caption) & Dịch Trung → Anh-Mỹ (`en-US`):**
+  - Mở rộng schema & DTO (`project.schema.ts`, `project.dto.ts`, `subtitle.types.ts`) với `sourceLanguage` (`'zh' | 'vi' | 'en' | 'auto'`, mặc định `'zh'`) và `targetLanguage` (`'vi' | 'en-US' | 'none'`, mặc định `'vi'`), tương thích ngược 100% dự án cũ; chế độ `'none'` tự điền phụ đề gốc hoàn chỉnh & tắt cảnh báo `UNTRANSLATED_HANZI` trên cả API & Web linter (`allowHanzi`).
+  - Nâng cấp trọn bộ AI Backend (`translation-presets.ts`, `gemini-translator.service.ts`, `fallback-translator.service.ts`, `glossary-extractor.service.ts`, `inline-rewrite.service.ts`, `youtube-metadata.service.ts`, `translation.processor.ts`) hỗ trợ văn phong **American English (`en-US`)** tự nhiên theo từng thể loại.
+  - Mở rộng `DubbingService` (`dubbing.service.ts` + `subtitle-style.ts` + `dubbing-engine.ts`) thêm **5 giọng Anh-Mỹ miễn phí** (`en_us_jenny`, `en_us_aria`, `en_us_guy`, `en_us_davis`, `google_en_female`) với SSML `xml:lang='en-US'` chuẩn cho Azure Speech Free F0 / Edge-TTS và Google TTS `tl=en`.
+  - Cập nhật giao diện `video-first-dropzone.tsx`, `upload-dialog.tsx`, `subtitle-studio.tsx`, `studio-nle-workspace.tsx` (chọn cặp ngôn ngữ nguồn/đích, nút đổi ngôn ngữ đích nhanh trong Studio, nút `Ngắt câu AI`, sắp xếp ưu tiên giọng Mỹ + gợi ý 1 chạm cho dự án `en-US`) và badge ngôn ngữ (`ZH→EN`, `SUB VI`, `AUTO-SUB`) trên `project-library-panel.tsx`.
+
+#### Kết quả kiểm chứng (`2027-01-01`)
+- `apps/api`: `vitest` (**17/17 files · 87/87 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
+- `apps/web`: `vitest` (**4/4 files · 19/19 tests**), `tsc --noEmit`, `eslint` & `next build` production → **PASS (0 lỗi, 0 cảnh báo)**.

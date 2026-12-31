@@ -90,4 +90,32 @@ describe('YoutubeMetadataService', () => {
 
     await expect(service.generateMetadata([])).rejects.toThrow(/chưa có nội dung/i);
   });
+
+  it('generates American English YouTube SEO metadata when targetLanguage is en-US', async () => {
+    const createMock = vi.fn().mockResolvedValue({
+      output_text: JSON.stringify({
+        titles: ['Why Warm Water Every Morning Changes Everything!'],
+        description: 'Drinking warm water right after waking up helps rehydrate your body fast.',
+        hashtags: ['health', 'morningroutine'],
+        tags: ['warm water benefits', 'morning routine'],
+      }),
+    });
+
+    const service = new YoutubeMetadataService(
+      makeConfig({ GEMINI_API_KEY: 'server-key' }),
+      () => ({ interactions: { create: createMock } }),
+    );
+
+    const res = await service.generateMetadata(SAMPLE_CUES, {
+      format: 'shorts',
+      tone: 'curiosity',
+      targetLanguage: 'en-US',
+      retryBaseDelayMs: 5,
+    });
+
+    const req = createMock.mock.calls[0]?.[0] as { system_instruction: string };
+    expect(req.system_instruction).toMatch(/American English|en-US/i);
+    expect(res.titles[0]).toContain('Warm Water');
+    expect(res.hashtags[0]).toBe('#shorts');
+  });
 });

@@ -116,6 +116,7 @@ import {
   type ProjectDetail,
   type PronounRule,
   type SubtitleCue,
+  type TargetLanguage,
   type TranslationPresetId,
   type YoutubeMetadata,
 } from '@/lib/types';
@@ -131,6 +132,7 @@ interface StudioNleWorkspaceProps {
   isTranslating: boolean;
   startingTranslation: boolean;
   savingCues: boolean;
+  resegmentingCues?: boolean;
   extractingGlossary: boolean;
   savingGlossary: boolean;
   issuesByCueId: Map<number, LintIssue[]>;
@@ -138,7 +140,9 @@ interface StudioNleWorkspaceProps {
   burnTriggerSeq: number;
   onSelectLocalVideo: (file: File) => void;
   onChangePreset: (preset: TranslationPresetId) => void;
+  onChangeTargetLanguage?: (targetLanguage: TargetLanguage) => void;
   onStartTranslation: () => void;
+  onSmartResegment?: () => void;
   onAutoSplitLongCues: () => void;
   onChangeVi: (cueId: number, value: string) => void;
   onToggleCueDisabled: (cueId: number) => void;
@@ -261,6 +265,7 @@ export function StudioNleWorkspace({
   isTranslating,
   startingTranslation,
   savingCues,
+  resegmentingCues = false,
   extractingGlossary,
   savingGlossary,
   issuesByCueId,
@@ -268,7 +273,9 @@ export function StudioNleWorkspace({
   burnTriggerSeq,
   onSelectLocalVideo,
   onChangePreset,
+  onChangeTargetLanguage,
   onStartTranslation,
+  onSmartResegment,
   onAutoSplitLongCues,
   onChangeVi,
   onToggleCueDisabled,
@@ -1386,8 +1393,9 @@ export function StudioNleWorkspace({
         cue,
         config: dubbing,
       });
-      const effectivePitch =
-        dubbing.voiceId === 'google_vi_female' ? 0 : dubbing.pitchHz;
+      const effectivePitch = dubbing.voiceId.startsWith('google_')
+        ? 0
+        : dubbing.pitchHz;
       const expectedVoicePrefix = `v3|${dubbing.voiceId}|${effectivePitch}|`;
       // Preserve ONLY clips from the exact same voice + pitch + provider family so tracks never mix voices or tones
       const filteredExisting: Record<number, StoredDubbingClip> = {};
@@ -1619,14 +1627,41 @@ export function StudioNleWorkspace({
             </div>
 
             {leftTab === 'script' ? (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onChangeTargetLanguage ? (
+                  <Select
+                    value={project.targetLanguage ?? 'vi'}
+                    onValueChange={(value) => {
+                      if (value) onChangeTargetLanguage(value as TargetLanguage);
+                    }}
+                  >
+                    <SelectTrigger
+                      className="h-7 w-[92px] rounded-full border-0 bg-surface-high text-[10px] font-semibold text-primary px-2"
+                      title="Ngôn ngữ phụ đề đầu ra"
+                    >
+                      <SelectValue>
+                        {(project.targetLanguage ?? 'vi') === 'en-US'
+                          ? 'Anh-Mỹ'
+                          : (project.targetLanguage ?? 'vi') === 'none'
+                            ? 'Sub gốc'
+                            : 'Tiếng Việt'}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="vi">Tiếng Việt</SelectItem>
+                      <SelectItem value="en-US">Anh-Mỹ (en-US)</SelectItem>
+                      <SelectItem value="none">Sub gốc (Không dịch)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                ) : null}
+
                 <Select
                   value={project.preset}
                   onValueChange={(value) => {
                     if (value) onChangePreset(value as TranslationPresetId);
                   }}
                 >
-                  <SelectTrigger className="h-7 w-[156px] rounded-full border-0 bg-surface-high text-[11px] font-semibold text-on-surface px-2.5">
+                  <SelectTrigger className="h-7 w-[140px] rounded-full border-0 bg-surface-high text-[11px] font-semibold text-on-surface px-2.5">
                     <SelectValue>
                       {TRANSLATION_PRESET_LABELS[project.preset]}
                     </SelectValue>
@@ -1644,15 +1679,17 @@ export function StudioNleWorkspace({
                   </SelectContent>
                 </Select>
 
-                <button
-                  type="button"
-                  disabled={startingTranslation || isTranslating}
-                  onClick={onStartTranslation}
-                  className="inline-flex items-center gap-1 rounded-full bg-primary-container text-on-primary-container px-3 py-1 text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {isTranslating ? 'Đang dịch...' : 'Dịch AI'}
-                </button>
+                {(project.targetLanguage ?? 'vi') !== 'none' ? (
+                  <button
+                    type="button"
+                    disabled={startingTranslation || isTranslating}
+                    onClick={onStartTranslation}
+                    className="inline-flex items-center gap-1 rounded-full bg-primary-container text-on-primary-container px-3 py-1 text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {isTranslating ? 'Đang dịch...' : 'Dịch AI'}
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1698,6 +1735,23 @@ export function StudioNleWorkspace({
                   <Replace className="h-3 w-3" />
                   Thay thế
                 </button>
+
+                {onSmartResegment ? (
+                  <button
+                    type="button"
+                    disabled={savingCues || isTranslating || resegmentingCues}
+                    onClick={onSmartResegment}
+                    className="inline-flex items-center gap-1 rounded-full bg-primary/15 border border-primary/35 px-2 py-1 text-[10px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-50 cursor-pointer"
+                    title="Tái ngắt câu & thêm dấu câu theo ngữ nghĩa AI, giữ nguyên chính xác mốc thời gian"
+                  >
+                    {resegmentingCues ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    {resegmentingCues ? 'Đang ngắt...' : 'Ngắt câu AI'}
+                  </button>
+                ) : null}
 
                 <button
                   type="button"
@@ -3542,18 +3596,62 @@ export function StudioNleWorkspace({
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      {DUBBING_VOICE_PRESETS.map((preset) => (
-                        <SelectItem key={preset.id} value={preset.id}>
-                          {preset.label}
-                        </SelectItem>
-                      ))}
+                      {(() => {
+                        const preferEnglish =
+                          project.targetLanguage === 'en-US' ||
+                          (project.targetLanguage === 'none' &&
+                            project.sourceLanguage === 'en');
+                        const ordered = [...DUBBING_VOICE_PRESETS].sort((a, b) => {
+                          const aMatch =
+                            (preferEnglish ? a.locale === 'en-US' : a.locale === 'vi-VN')
+                              ? 0
+                              : 1;
+                          const bMatch =
+                            (preferEnglish ? b.locale === 'en-US' : b.locale === 'vi-VN')
+                              ? 0
+                              : 1;
+                          return aMatch - bMatch;
+                        });
+                        return ordered.map((preset) => (
+                          <SelectItem key={preset.id} value={preset.id}>
+                            [{preset.locale === 'en-US' ? 'US' : 'VI'}] {preset.label}
+                          </SelectItem>
+                        ));
+                      })()}
                     </SelectContent>
                   </Select>
                   <p className="text-[10px] leading-snug text-on-surface-variant">
-                    {dubbing.voiceId === 'google_vi_female'
+                    {dubbing.voiceId.startsWith('google_')
                       ? 'Ổn định 100%, đồng nhất 1 giọng & giữ nguyên tông khi khớp nhịp.'
-                      : 'Tự đồng bộ toàn bộ về 1 giọng miễn phí nếu Edge-TTS bị giới hạn giữa chừng.'}
+                      : 'Azure Speech / Edge-TTS đồng nhất 1 giọng, hỗ trợ cả Tiếng Việt & Anh-Mỹ (en-US).'}
                   </p>
+                  {(() => {
+                    const preferEnglish =
+                      project.targetLanguage === 'en-US' ||
+                      (project.targetLanguage === 'none' &&
+                        project.sourceLanguage === 'en');
+                    const selectedVoice = DUBBING_VOICE_PRESETS.find(
+                      (v) => v.id === dubbing.voiceId,
+                    );
+                    if (preferEnglish && selectedVoice?.locale !== 'en-US') {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateDubbing({
+                              voiceId: 'en_us_jenny',
+                              ratePercent: 0,
+                              pitchHz: 0,
+                            })
+                          }
+                          className="w-full rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-left text-[10px] font-medium text-primary hover:bg-primary/20 transition-colors cursor-pointer"
+                        >
+                          Dự án tiếng Anh-Mỹ — bấm để chuyển nhanh sang giọng <strong>Jenny (US)</strong>
+                        </button>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
 
                 {/* Rate & Pitch sliders */}
@@ -3582,13 +3680,13 @@ export function StudioNleWorkspace({
 
                   <label
                     className={`block space-y-1 ${
-                      dubbing.voiceId === 'google_vi_female' ? 'opacity-45' : ''
+                      dubbing.voiceId.startsWith('google_') ? 'opacity-45' : ''
                     }`}
                   >
                     <div className="flex justify-between">
                       <span className="text-on-surface-variant">Cao độ</span>
                       <span className="font-mono text-primary tabular-nums">
-                        {dubbing.voiceId === 'google_vi_female'
+                        {dubbing.voiceId.startsWith('google_')
                           ? 'Mặc định'
                           : dubbing.pitchHz >= 0
                             ? `+${dubbing.pitchHz}Hz`
@@ -3600,7 +3698,7 @@ export function StudioNleWorkspace({
                       min={-15}
                       max={15}
                       step={1}
-                      disabled={dubbing.voiceId === 'google_vi_female'}
+                      disabled={dubbing.voiceId.startsWith('google_')}
                       value={dubbing.pitchHz}
                       onChange={(e) =>
                         updateDubbing({ pitchHz: Number(e.target.value) })

@@ -119,18 +119,21 @@ function clearCuesDraft(projectId: string): void {
     // Ignore errors
   }
 }
-import type {
-  AuthResponse,
-  AuthUser,
-  GlossaryEntry,
-  ProjectDetail,
-  ProjectStatus,
-  ProjectSummary,
-  PronounRule,
-  RewriteOption,
-  SeriesItem,
-  SubtitleCue,
-  TranslationPresetId,
+import {
+  formatProjectLanguageBadge,
+  type AuthResponse,
+  type AuthUser,
+  type GlossaryEntry,
+  type ProjectDetail,
+  type ProjectStatus,
+  type ProjectSummary,
+  type PronounRule,
+  type RewriteOption,
+  type SeriesItem,
+  type SourceLanguage,
+  type SubtitleCue,
+  type TargetLanguage,
+  type TranslationPresetId,
 } from '@/lib/types';
 import { AuthScreen } from './auth-screen';
 import { BatchTranslateDialog } from './batch-translate-dialog';
@@ -228,6 +231,7 @@ export function SubtitleStudio() {
   const activeCuesRef = useRef<SubtitleCue[]>([]);
   const [dirtyCount, setDirtyCount] = useState(0);
   const [savingCues, setSavingCues] = useState(false);
+  const [resegmentingCues, setResegmentingCues] = useState(false);
   const [hasSavedCurrent, setHasSavedCurrent] = useState(false);
   const studioDirty = useEditorStyleStore((s) => s.dirty);
   const activeExportJob = useExportManagerStore((s) => s.activeJob);
@@ -537,6 +541,8 @@ export function SubtitleStudio() {
     videoFile: File;
     title?: string;
     preset: TranslationPresetId;
+    sourceLanguage: SourceLanguage;
+    targetLanguage: TargetLanguage;
     seriesId?: string;
     autoTranslate: boolean;
   }): Promise<string | undefined> => {
@@ -554,12 +560,14 @@ export function SubtitleStudio() {
       });
 
       setAsrProgress(70);
-      setAsrStage('Đang gửi audio nén nhẹ lên Groq Whisper ASR...');
+      setAsrStage('Đang tách lời (ASR) & ngắt câu thông minh bằng AI...');
       const created = await apiClient.uploadFromAudio(
         {
           audioFile,
           title: params.title,
           preset: params.preset,
+          sourceLanguage: params.sourceLanguage,
+          targetLanguage: params.targetLanguage,
           seriesId: params.seriesId,
         },
         byokKeys.groqApiKey,
@@ -578,9 +586,17 @@ export function SubtitleStudio() {
       setActiveProject(created);
       setShowVideoHome(false);
 
-      if (params.autoTranslate) {
+      if (params.targetLanguage === 'none') {
+        setNotice(
+          `Đã tạo phụ đề gốc thông minh (${created.cues.length} dòng · ${formatProjectLanguageBadge(created.sourceLanguage, created.targetLanguage)}). Sẵn sàng chỉnh sửa & xuất MP4!`,
+        );
+      } else if (params.autoTranslate) {
         setAsrProgress(90);
-        setAsrStage('Đang đẩy vào hàng đợi dịch ngữ cảnh Gemini...');
+        setAsrStage(
+          params.targetLanguage === 'en-US'
+            ? 'Đang đẩy vào hàng đợi dịch Tiếng Anh-Mỹ (en-US)...'
+            : 'Đang đẩy vào hàng đợi dịch ngữ cảnh Gemini...',
+        );
         try {
           const res = await apiClient.startTranslation(
             created._id,
@@ -615,7 +631,6 @@ export function SubtitleStudio() {
         err instanceof Error ? err.message : 'Xử lý Video-first thất bại.',
       );
       return undefined;
-      setAsrStage('');
     } finally {
       setAsrProcessing(false);
     }
@@ -625,6 +640,8 @@ export function SubtitleStudio() {
     file: File;
     title?: string;
     preset: TranslationPresetId;
+    sourceLanguage: SourceLanguage;
+    targetLanguage: TargetLanguage;
     seriesId?: string;
   }) => {
     const created = await apiClient.uploadProject(params);
@@ -806,6 +823,89 @@ export function SubtitleStudio() {
       return { ...prev, cues: nextCues };
     });
   }, []);
+
+  const handleSmartResegmentCues = async () => {
+    if (!activeProject || resegmentingCues) return;
+    const beforeCues =
+      activeCuesRef.current.length > 0
+        ? activeCuesRef.current
+        : activeProject.cues;
+    setResegmentingCues(true);
+    setApiError(null);
+    try {
+      const res = await apiClient.resegmentProject(
+        activeProject._id,
+        byokKeys.geminiApiKey,
+      );
+      if (!res.applied) {
+        setNotice(
+          'AI không tìm thấy điểm ngắt mới tốt hơn (hoặc thiếu Gemini API key).',
+        );
+        return;
+      }
+      useStudioHistoryStore.getState().recordCuesChange({
+        before: beforeCues,
+        after: res.project.cues,
+        label: 'Ngắt câu thông minh (AI)',
+      });
+      setActiveProject(res.project);
+      setProjects((prev) =>
+        prev.map((p) => (p._id === res.project._id ? res.project : p)),
+      );
+      clearCuesDraft(activeProject._id);
+      dirtyCueIdsRef.current.clear();
+      fullReplaceDirtyRef.current = false;
+      setDirtyCount(0);
+      setHasSavedCurrent(!useEditorStyleStore.getState().dirty);
+      setNotice(
+        res.project.targetLanguage === 'none'
+          ? `Đã ngắt câu thông minh AI (${res.beforeCount} → ${res.afterCount} dòng) chuẩn dấu câu & mốc thời gian!`
+          : `Đã ngắt câu thông minh AI (${res.beforeCount} → ${res.afterCount} dòng). Bấm "Dịch AI" để dịch khớp từng câu mới!`,
+      );
+    } catch (err: unknown) {
+      setApiError(
+        err instanceof Error ? err.message : 'Ngắt câu thông minh AI thất bại.',
+      );
+    } finally {
+      setResegmentingCues(false);
+    }
+  };
+
+  const handleChangeTargetLanguage = async (nextTarget: TargetLanguage) => {
+    if (!activeProject) return;
+    try {
+      const updated = await apiClient.updateProjectMeta(activeProject._id, {
+        targetLanguage: nextTarget,
+      });
+      setActiveProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              targetLanguage: updated.targetLanguage,
+              lintIssues: updated.lintIssues,
+            }
+          : prev,
+      );
+      setProjects((prev) =>
+        prev.map((p) =>
+          p._id === updated._id
+            ? { ...p, targetLanguage: updated.targetLanguage }
+            : p,
+        ),
+      );
+      setNotice(
+        nextTarget === 'en-US'
+          ? 'Đã chuyển đích sang Tiếng Anh-Mỹ (en-US). Bấm "Dịch AI" để dịch sang tiếng Anh.'
+          : nextTarget === 'none'
+            ? 'Đã chuyển sang chế độ Phụ đề gốc (Không dịch).'
+            : 'Đã chuyển đích sang Tiếng Việt.',
+      );
+    } catch (err: unknown) {
+      setApiError(
+        err instanceof Error ? err.message : 'Không đổi được ngôn ngữ đích.',
+      );
+    }
+  };
 
   const handleAutoSplitLongCues = async () => {
     if (!activeProject) return;
@@ -1071,7 +1171,15 @@ export function SubtitleStudio() {
 
   // Live QA linter
   const liveIssues = useMemo(
-    () => (activeProject ? lintSubtitlesClient(activeProject.cues) : []),
+    () =>
+      activeProject
+        ? lintSubtitlesClient(
+            activeProject.cues,
+            42,
+            20,
+            activeProject.targetLanguage === 'none',
+          )
+        : [],
     [activeProject],
   );
 
@@ -1406,6 +1514,7 @@ export function SubtitleStudio() {
           isTranslating={isTranslating}
           startingTranslation={startingTranslation}
           savingCues={savingCues}
+          resegmentingCues={resegmentingCues}
           extractingGlossary={extractingGlossary}
           savingGlossary={savingGlossary}
           issuesByCueId={issuesByCueId}
@@ -1419,7 +1528,9 @@ export function SubtitleStudio() {
             void saveLocalVideoForProject(activeProject._id, file);
           }}
           onChangePreset={(preset) => void handleChangePreset(preset)}
+          onChangeTargetLanguage={(lang) => void handleChangeTargetLanguage(lang)}
           onStartTranslation={() => void handleStartTranslation()}
+          onSmartResegment={() => void handleSmartResegmentCues()}
           onAutoSplitLongCues={() => void handleAutoSplitLongCues()}
           onChangeVi={handleChangeVi}
           onToggleCueDisabled={handleToggleCueDisabled}

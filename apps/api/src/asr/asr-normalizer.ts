@@ -14,17 +14,31 @@ export interface WhisperWord {
 
 export interface SmartSegmentOptions {
   maxChars?: number;
+  hardMaxChars?: number;
   maxDurationMs?: number;
   pauseSplitMs?: number;
+  language?: string;
 }
 
 export const DEFAULT_MAX_CUE_CHARS = 16;
+export const DEFAULT_HARD_MAX_CUE_CHARS = 22;
+export const DEFAULT_LATIN_MAX_CUE_CHARS = 38;
+export const DEFAULT_LATIN_HARD_MAX_CUE_CHARS = 48;
 export const DEFAULT_MAX_CUE_DURATION_MS = 4000;
 export const DEFAULT_PAUSE_SPLIT_MS = 300;
 
-const SENTENCE_END_REGEX = /[。！？；!?;\n]$/;
+const SENTENCE_END_REGEX = /[。！？；!?;.\n]$/;
 const COMMA_BREAK_REGEX = /[，、,；;。！？!?]$/;
 const CLAUSE_SPLIT_REGEX = /[^，、,。！？；!?;]+[，、,。！？；!?;]?/g;
+const CJK_CHAR_REGEX = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+const ZH_FINAL_PARTICLE_REGEX = /[呢吗吧啊呀嘛哦哈啦了么]$/;
+const ZH_CLAUSE_STARTER_REGEX = /^[我你他她咱那这可但然所谁怎哪]/;
+
+interface BufferedToken {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
 
 export function msToSrtTimestamp(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
@@ -34,6 +48,22 @@ export function msToSrtTimestamp(ms: number): string {
   const millis = safe % 1000;
 
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')},${String(millis).padStart(3, '0')}`;
+}
+
+export function isLatinLanguageHint(language?: string, sampleText?: string): boolean {
+  const lang = language?.trim().toLowerCase();
+  if (lang === 'vi' || lang === 'vi-vn' || lang === 'en' || lang === 'en-us') {
+    return true;
+  }
+  if (lang === 'zh' || lang === 'zh-cn' || lang === 'zh-tw') {
+    return false;
+  }
+  if (sampleText && sampleText.trim().length > 0) {
+    const cjkCount = (sampleText.match(/[\u3400-\u4DBF\u4E00-\u9FFF]/g) ?? []).length;
+    const latinCount = (sampleText.match(/[A-Za-zÀ-ỹ]/g) ?? []).length;
+    return latinCount > cjkCount;
+  }
+  return false;
 }
 
 function makeCue(id: number, startMs: number, endMs: number, zh: string): SubtitleCue {
@@ -49,33 +79,114 @@ function makeCue(id: number, startMs: number, endMs: number, zh: string): Subtit
   };
 }
 
-function chunkByMaxChars(text: string, maxChars: number): string[] {
+function joinTokens(tokens: BufferedToken[], isLatin: boolean): string {
+  if (tokens.length === 0) return '';
+  let joined = '';
+  for (const token of tokens) {
+    if (!joined) {
+      joined = token.text;
+      continue;
+    }
+    if (
+      isLatin &&
+      !joined.endsWith(' ') &&
+      !token.text.startsWith(' ') &&
+      !/^[,.;!?，。！？、]/.test(token.text)
+    ) {
+      joined += ` ${token.text}`;
+    } else {
+      joined += token.text;
+    }
+  }
+  return joined.replace(/\s+/g, ' ').trim();
+}
+
+function chunkByMaxChars(
+  text: string,
+  maxChars: number,
+  isLatin: boolean,
+): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   if (trimmed.length <= maxChars) return [trimmed];
 
-  const out: string[] = [];
-  for (let i = 0; i < trimmed.length; i += maxChars) {
-    const slice = trimmed.slice(i, i + maxChars).trim();
-    if (slice) out.push(slice);
+  if (isLatin) {
+    const words = trimmed.split(/\s+/);
+    const out: string[] = [];
+    let current = '';
+    for (const w of words) {
+      const candidate = current ? `${current} ${w}` : w;
+      if (current && candidate.length > maxChars) {
+        out.push(current);
+        current = w;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) out.push(current);
+    return out;
   }
+
+  // CJK lookback split on sentence-final particles instead of blind char chop
+  const out: string[] = [];
+  let cursor = 0;
+  const hardLimit = Math.max(maxChars + 4, Math.round(maxChars * 1.35));
+
+  while (cursor < trimmed.length) {
+    const remaining = trimmed.length - cursor;
+    if (remaining <= maxChars) {
+      out.push(trimmed.slice(cursor).trim());
+      break;
+    }
+
+    let bestEnd = Math.min(trimmed.length, cursor + maxChars);
+    let bestScore = -1;
+    const minEnd = cursor + Math.max(5, Math.floor(maxChars * 0.45));
+    const maxEnd = Math.min(trimmed.length, cursor + hardLimit);
+
+    for (let pos = minEnd; pos <= maxEnd; pos++) {
+      const leftChar = trimmed[pos - 1] ?? '';
+      const rightChar = trimmed[pos] ?? '';
+      let score = 0;
+      if (ZH_FINAL_PARTICLE_REGEX.test(leftChar)) score += 45;
+      if (ZH_CLAUSE_STARTER_REGEX.test(rightChar)) score += 18;
+      if (score > 0) {
+        const distPenalty = Math.abs(pos - (cursor + maxChars)) * 1.5;
+        const total = score - distPenalty;
+        if (total > bestScore) {
+          bestScore = total;
+          bestEnd = pos;
+        }
+      }
+    }
+
+    const slice = trimmed.slice(cursor, bestEnd).trim();
+    if (slice) out.push(slice);
+    cursor = bestEnd;
+  }
+
   return out;
 }
 
 export function splitLongSegment(
   segment: WhisperSegment,
-  maxChars: number = DEFAULT_MAX_CUE_CHARS,
+  maxChars?: number,
   maxDurationMs: number = DEFAULT_MAX_CUE_DURATION_MS,
+  language?: string,
 ): SubtitleCue[] {
   const text = (segment.text ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return [];
+
+  const isLatin = isLatinLanguageHint(language, text);
+  const effectiveMaxChars =
+    maxChars ?? (isLatin ? DEFAULT_LATIN_MAX_CUE_CHARS : DEFAULT_MAX_CUE_CHARS);
 
   const startMs = Math.max(0, Math.round((segment.start ?? 0) * 1000));
   const rawEndMs = Math.round((segment.end ?? 0) * 1000);
   const endMs = rawEndMs > startMs ? rawEndMs : startMs + 100;
   const durationMs = endMs - startMs;
 
-  if (text.length <= maxChars && durationMs <= maxDurationMs) {
+  if (text.length <= effectiveMaxChars && durationMs <= maxDurationMs) {
     return [makeCue(1, startMs, endMs, text)];
   }
 
@@ -84,8 +195,8 @@ export function splitLongSegment(
   for (const raw of rawClauses) {
     const cleaned = raw.trim();
     if (!cleaned) continue;
-    if (cleaned.length > maxChars + 4) {
-      clauses.push(...chunkByMaxChars(cleaned, maxChars));
+    if (cleaned.length > effectiveMaxChars + 4) {
+      clauses.push(...chunkByMaxChars(cleaned, effectiveMaxChars, isLatin));
     } else {
       clauses.push(cleaned);
     }
@@ -95,12 +206,13 @@ export function splitLongSegment(
   const grouped: string[] = [];
   for (const clause of clauses) {
     const prev = grouped[grouped.length - 1];
+    const sep = isLatin && prev && !prev.endsWith(' ') ? ' ' : '';
     if (
       prev &&
       !SENTENCE_END_REGEX.test(prev) &&
-      prev.length + clause.length <= maxChars
+      prev.length + sep.length + clause.length <= effectiveMaxChars
     ) {
-      grouped[grouped.length - 1] = `${prev}${clause}`;
+      grouped[grouped.length - 1] = `${prev}${sep}${clause}`;
     } else {
       grouped.push(clause);
     }
@@ -128,7 +240,7 @@ export function splitLongSegment(
   return cues;
 }
 
-function clampOverlappingCues(cues: SubtitleCue[]): SubtitleCue[] {
+export function clampOverlappingCues(cues: SubtitleCue[]): SubtitleCue[] {
   for (let i = 1; i < cues.length; i++) {
     const prev = cues[i - 1];
     const curr = cues[i];
@@ -152,64 +264,218 @@ function clampOverlappingCues(cues: SubtitleCue[]): SubtitleCue[] {
   return cues;
 }
 
+function findBestLookbackSplit(
+  tokens: BufferedToken[],
+  isLatin: boolean,
+  softMaxChars: number,
+): number {
+  if (tokens.length <= 1) return tokens.length;
+
+  const minChars = isLatin
+    ? Math.max(10, Math.floor(softMaxChars * 0.35))
+    : Math.max(5, Math.floor(softMaxChars * 0.4));
+
+  let bestIndex = -1;
+  let bestScore = -Infinity;
+  let fallbackIndex = -1;
+
+  for (let splitIdx = 1; splitIdx < tokens.length; splitIdx++) {
+    const leftTokens = tokens.slice(0, splitIdx);
+    const leftText = joinTokens(leftTokens, isLatin);
+    const leftLen = leftText.length;
+
+    if (leftLen <= softMaxChars) {
+      fallbackIndex = splitIdx;
+    }
+
+    if (leftLen < minChars || leftLen > softMaxChars + 2) {
+      continue;
+    }
+
+    const prevToken = tokens[splitIdx - 1]!;
+    const nextToken = tokens[splitIdx]!;
+    const prevTrimmed = prevToken.text.trim();
+    const nextTrimmed = nextToken.text.trim();
+    const gapMs = Math.max(0, nextToken.startMs - prevToken.endMs);
+
+    let score = 0;
+
+    if (SENTENCE_END_REGEX.test(prevTrimmed)) {
+      score += 100;
+    } else if (COMMA_BREAK_REGEX.test(prevTrimmed)) {
+      score += 65;
+    }
+
+    // Natural breathing micro-pause (100ms+) is strongly preferred over 0ms mid-phrase cuts
+    if (gapMs >= 100) {
+      score += 50 + Math.min(30, Math.round((gapMs - 100) / 8));
+    }
+
+    if (!isLatin) {
+      if (ZH_FINAL_PARTICLE_REGEX.test(prevTrimmed)) {
+        score += 45;
+      }
+      if (ZH_CLAUSE_STARTER_REGEX.test(nextTrimmed)) {
+        score += 18;
+      }
+    }
+
+    if (score > 0) {
+      // Slightly prefer split points near softMaxChars to avoid overly short fragments
+      const closenessBonus = Math.max(0, 10 - Math.abs(softMaxChars - leftLen));
+      const total = score + closenessBonus;
+      if (total > bestScore) {
+        bestScore = total;
+        bestIndex = splitIdx;
+      }
+    }
+  }
+
+  if (bestIndex !== -1) {
+    return bestIndex;
+  }
+  return fallbackIndex !== -1 ? fallbackIndex : tokens.length - 1;
+}
+
 export function normalizeWhisperWords(
   words: WhisperWord[],
   options: SmartSegmentOptions = {},
 ): SubtitleCue[] {
-  const maxChars = options.maxChars ?? DEFAULT_MAX_CUE_CHARS;
+  const sampleText = words
+    .slice(0, 30)
+    .map((w) => w.word ?? '')
+    .join('');
+  const isLatin = isLatinLanguageHint(options.language, sampleText);
+
+  const softMaxChars =
+    options.maxChars ??
+    (isLatin ? DEFAULT_LATIN_MAX_CUE_CHARS : DEFAULT_MAX_CUE_CHARS);
+  const hardMaxChars =
+    options.hardMaxChars ??
+    (options.maxChars !== undefined
+      ? options.maxChars
+      : isLatin
+        ? DEFAULT_LATIN_HARD_MAX_CUE_CHARS
+        : DEFAULT_HARD_MAX_CUE_CHARS);
   const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_CUE_DURATION_MS;
   const pauseSplitMs = options.pauseSplitMs ?? DEFAULT_PAUSE_SPLIT_MS;
+  const commaMinChars = isLatin ? 16 : 6;
 
   const cues: SubtitleCue[] = [];
-  let bufText = '';
-  let bufStartMs = 0;
-  let bufEndMs = 0;
+  let buffer: BufferedToken[] = [];
 
-  const flush = () => {
-    const cleaned = bufText.replace(/\s+/g, ' ').trim();
-    if (!cleaned) {
-      bufText = '';
+  const emitSlice = (slice: BufferedToken[]) => {
+    const text = joinTokens(slice, isLatin);
+    if (!text) return;
+    const startMs = slice[0]!.startMs;
+    const endMs = Math.max(startMs, slice[slice.length - 1]!.endMs);
+    cues.push(makeCue(cues.length + 1, startMs, endMs, text));
+  };
+
+  const flushAll = () => {
+    if (buffer.length === 0) return;
+    emitSlice(buffer);
+    buffer = [];
+  };
+
+  const flushAtBestLookback = () => {
+    if (buffer.length === 0) return;
+    const splitIdx = findBestLookbackSplit(buffer, isLatin, softMaxChars);
+    if (splitIdx <= 0 || splitIdx >= buffer.length) {
+      flushAll();
       return;
     }
-    cues.push(makeCue(cues.length + 1, bufStartMs, bufEndMs, cleaned));
-    bufText = '';
+    emitSlice(buffer.slice(0, splitIdx));
+    buffer = buffer.slice(splitIdx);
   };
 
   for (const item of words) {
-    const piece = item.word ?? '';
-    if (!piece.trim()) continue;
+    const rawPiece = item.word ?? '';
+    if (!rawPiece.trim()) continue;
 
     const startMs = Math.max(0, Math.round((item.start ?? 0) * 1000));
     const endMs = Math.max(startMs, Math.round((item.end ?? 0) * 1000));
+    const token: BufferedToken = { text: rawPiece, startMs, endMs };
 
-    if (bufText.length > 0) {
-      const gapMs = startMs - bufEndMs;
-      const wouldExceedChars = bufText.trim().length + piece.trim().length > maxChars;
-      const wouldExceedDuration = endMs - bufStartMs > maxDurationMs;
-
-      if (gapMs >= pauseSplitMs || wouldExceedChars || wouldExceedDuration) {
-        flush();
+    if (buffer.length > 0) {
+      const prevEnd = buffer[buffer.length - 1]!.endMs;
+      const gapMs = startMs - prevEnd;
+      if (gapMs >= pauseSplitMs) {
+        flushAll();
       }
     }
 
-    if (bufText.length === 0) {
-      bufStartMs = startMs;
+    if (buffer.length > 0) {
+      const candidateTokens = [...buffer, token];
+      const candidateLen = joinTokens(candidateTokens, isLatin).length;
+      const candidateDur = endMs - buffer[0]!.startMs;
+
+      if (candidateLen > hardMaxChars || candidateDur > maxDurationMs) {
+        if (hardMaxChars > softMaxChars) {
+          flushAtBestLookback();
+        } else {
+          // Strict maxChars caller: still try lookback if a natural break exists inside buffer
+          const splitIdx = findBestLookbackSplit(buffer, isLatin, softMaxChars);
+          const bufLen = joinTokens(buffer, isLatin).length;
+          if (splitIdx > 0 && splitIdx < buffer.length && bufLen >= softMaxChars) {
+            // Only split early if there was an actual semantic/pause break
+            const prevTok = buffer[splitIdx - 1]!;
+            const nextTok = buffer[splitIdx]!;
+            const hasNaturalBreak =
+              SENTENCE_END_REGEX.test(prevTok.text.trim()) ||
+              COMMA_BREAK_REGEX.test(prevTok.text.trim()) ||
+              nextTok.startMs - prevTok.endMs >= 100 ||
+              (!isLatin &&
+                (ZH_FINAL_PARTICLE_REGEX.test(prevTok.text.trim()) ||
+                  ZH_CLAUSE_STARTER_REGEX.test(nextTok.text.trim())));
+            if (hasNaturalBreak) {
+              emitSlice(buffer.slice(0, splitIdx));
+              buffer = buffer.slice(splitIdx);
+            } else {
+              flushAll();
+            }
+          } else {
+            flushAll();
+          }
+        }
+      }
     }
 
-    bufText += piece;
-    bufEndMs = Math.max(bufEndMs, endMs);
+    buffer.push(token);
 
-    const trimmedBuf = bufText.trim();
+    const currentText = joinTokens(buffer, isLatin);
+    const currentDur = buffer[buffer.length - 1]!.endMs - buffer[0]!.startMs;
+
+    // For English abbreviations like "Mr." don't flush on tiny single dot unless >= 6 chars
+    const endsSentence =
+      SENTENCE_END_REGEX.test(currentText) &&
+      (!isLatin || currentText.length >= 6 || !/\.$/.test(currentText));
+
     if (
-      SENTENCE_END_REGEX.test(trimmedBuf) ||
-      (COMMA_BREAK_REGEX.test(trimmedBuf) &&
-        (trimmedBuf.length >= 6 || bufEndMs - bufStartMs >= 1800))
+      endsSentence ||
+      (COMMA_BREAK_REGEX.test(currentText) &&
+        (currentText.length >= commaMinChars || currentDur >= 1800))
     ) {
-      flush();
+      flushAll();
     }
   }
 
-  flush();
+  // Drain any remaining buffer cleanly (splitting if it grew past softMaxChars via lookback window)
+  while (buffer.length > 0) {
+    const remainingText = joinTokens(buffer, isLatin);
+    if (remainingText.length > softMaxChars + 2 && buffer.length > 1) {
+      const prevLen = buffer.length;
+      flushAtBestLookback();
+      if (buffer.length === prevLen) {
+        flushAll();
+      }
+    } else {
+      flushAll();
+    }
+  }
+
+  // Sanity check: keep CJK detection helper referenced for future heuristics
+  void CJK_CHAR_REGEX;
   return clampOverlappingCues(cues);
 }
 
@@ -217,12 +483,15 @@ export function normalizeWhisperSegments(
   segments: WhisperSegment[],
   options: SmartSegmentOptions = {},
 ): SubtitleCue[] {
-  const maxChars = options.maxChars ?? DEFAULT_MAX_CUE_CHARS;
-  const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_CUE_DURATION_MS;
   const cues: SubtitleCue[] = [];
 
   for (const segment of segments) {
-    const parts = splitLongSegment(segment, maxChars, maxDurationMs);
+    const parts = splitLongSegment(
+      segment,
+      options.maxChars,
+      options.maxDurationMs ?? DEFAULT_MAX_CUE_DURATION_MS,
+      options.language,
+    );
     for (const part of parts) {
       cues.push({
         ...part,

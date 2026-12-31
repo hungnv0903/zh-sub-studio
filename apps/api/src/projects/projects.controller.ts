@@ -37,6 +37,7 @@ import {
   ExtractGlossaryDto,
   GenerateYoutubeMetadataDto,
   ReplaceCuesDto,
+  ResegmentProjectDto,
   RewriteCueDto,
   StartTranslationDto,
   UpdateCuesDto,
@@ -78,6 +79,14 @@ export class ProjectsController {
             'documentary_tech',
           ],
         },
+        sourceLanguage: {
+          type: 'string',
+          enum: ['zh', 'vi', 'en', 'auto'],
+        },
+        targetLanguage: {
+          type: 'string',
+          enum: ['vi', 'en-US', 'none'],
+        },
         seriesId: { type: 'string' },
       },
     },
@@ -117,6 +126,14 @@ export class ProjectsController {
             'douyin_entertainment',
             'documentary_tech',
           ],
+        },
+        sourceLanguage: {
+          type: 'string',
+          enum: ['zh', 'vi', 'en', 'auto'],
+        },
+        targetLanguage: {
+          type: 'string',
+          enum: ['vi', 'en-US', 'none'],
         },
         seriesId: { type: 'string' },
       },
@@ -194,6 +211,20 @@ export class ProjectsController {
     @Req() req: AuthenticatedRequest,
   ) {
     return this.projectsService.replaceCues(id, dto, req.user?.sub);
+  }
+
+  @Post(':id/resegment')
+  @ApiOperation({
+    summary: 'Tái ngắt câu & thêm dấu câu thông minh bằng AI theo ngữ nghĩa, khớp ngược mốc thời gian gốc',
+  })
+  @ApiHeader({ name: 'x-gemini-api-key', required: false, description: 'BYOK Gemini API key' })
+  resegmentCues(
+    @Param('id') id: string,
+    @Body() dto: ResegmentProjectDto,
+    @Req() req: AuthenticatedRequest,
+    @Headers('x-gemini-api-key') byokApiKey?: string,
+  ) {
+    return this.projectsService.resegmentCues(id, dto, byokApiKey, req.user?.sub);
   }
 
   @Delete(':id')

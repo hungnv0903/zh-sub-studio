@@ -38,9 +38,13 @@ import {
   useDownloadQueueStore,
 } from '@/lib/download-queue-store';
 import {
+  SOURCE_LANGUAGE_LABELS,
+  TARGET_LANGUAGE_LABELS,
   TRANSLATION_PRESET_LABELS,
   type SeriesItem,
   type SocialVideoPlatform,
+  type SourceLanguage,
+  type TargetLanguage,
   type TranslationPresetId,
 } from '@/lib/types';
 
@@ -55,6 +59,8 @@ interface VideoFirstDropzoneProps {
     videoFile: File;
     title?: string;
     preset: TranslationPresetId;
+    sourceLanguage: SourceLanguage;
+    targetLanguage: TargetLanguage;
     seriesId?: string;
     autoTranslate: boolean;
   }) => Promise<string | void>;
@@ -64,6 +70,12 @@ interface VideoFirstDropzoneProps {
 
 const PRESET_ENTRIES = Object.entries(TRANSLATION_PRESET_LABELS) as Array<
   [TranslationPresetId, string]
+>;
+const SOURCE_LANG_ENTRIES = Object.entries(SOURCE_LANGUAGE_LABELS) as Array<
+  [SourceLanguage, string]
+>;
+const TARGET_LANG_ENTRIES = Object.entries(TARGET_LANGUAGE_LABELS) as Array<
+  [TargetLanguage, string]
 >;
 
 function formatDuration(sec: number): string {
@@ -94,8 +106,21 @@ export function VideoFirstDropzone({
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [preset, setPreset] = useState<TranslationPresetId>('douyin_entertainment');
+  const [sourceLanguage, setSourceLanguage] = useState<SourceLanguage>('zh');
+  const [targetLanguage, setTargetLanguage] = useState<TargetLanguage>('vi');
   const [seriesId, setSeriesId] = useState('none');
   const [autoTranslate, setAutoTranslate] = useState(true);
+
+  const handleSourceLanguageChange = (nextSource: SourceLanguage) => {
+    setSourceLanguage(nextSource);
+    if (nextSource === 'vi' && targetLanguage === 'vi') {
+      setTargetLanguage('none');
+    } else if (nextSource === 'en' && targetLanguage === 'en-US') {
+      setTargetLanguage('none');
+    } else if (nextSource === 'zh' && targetLanguage === 'none') {
+      setTargetLanguage('vi');
+    }
+  };
 
   // TikTok / Douyin link downloader states (core UI state persisted in global store across Studio switches)
   const sourceMode = useDownloadQueueStore((s) => s.sourceMode);
@@ -184,8 +209,10 @@ export function VideoFirstDropzone({
       videoFile,
       title: title.trim() || undefined,
       preset,
+      sourceLanguage,
+      targetLanguage,
       seriesId: seriesId === 'none' ? undefined : seriesId,
-      autoTranslate,
+      autoTranslate: targetLanguage !== 'none' && autoTranslate,
     });
   };
 
@@ -252,8 +279,10 @@ export function VideoFirstDropzone({
         videoFile: file,
         title: title.trim() || task.title.slice(0, 80),
         preset,
+        sourceLanguage,
+        targetLanguage,
         seriesId: seriesId === 'none' ? undefined : seriesId,
-        autoTranslate,
+        autoTranslate: targetLanguage !== 'none' && autoTranslate,
       });
       if (typeof createdId === 'string' && createdId) {
         linkProjectToVideo(task.platform, task.videoId, createdId);
@@ -333,8 +362,10 @@ export function VideoFirstDropzone({
         videoFile: file,
         title: title.trim() || resolvedSocial.title.slice(0, 80),
         preset,
+        sourceLanguage,
+        targetLanguage,
         seriesId: seriesId === 'none' ? undefined : seriesId,
-        autoTranslate,
+        autoTranslate: targetLanguage !== 'none' && autoTranslate,
       });
       if (typeof createdId === 'string' && createdId) {
         linkProjectToVideo(
@@ -979,6 +1010,55 @@ export function VideoFirstDropzone({
         </div>
       ) : null}
 
+      {/* Language Pair Selection (Multi-Language Auto-Caption + ZH->VI / ZH->EN-US) */}
+      <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-container p-4 sm:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold text-on-surface-variant">
+            Ngôn ngữ nói trong video
+          </span>
+          <Select
+            value={sourceLanguage}
+            onValueChange={(value) => {
+              if (value) handleSourceLanguageChange(value as SourceLanguage);
+            }}
+          >
+            <SelectTrigger className="w-full h-9 border-0 bg-surface-high text-on-surface rounded-lg">
+              <SelectValue>{SOURCE_LANGUAGE_LABELS[sourceLanguage]}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {SOURCE_LANG_ENTRIES.map(([id, label]) => (
+                <SelectItem key={id} value={id}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold text-on-surface-variant">
+            Phụ đề đầu ra
+          </span>
+          <Select
+            value={targetLanguage}
+            onValueChange={(value) => {
+              if (value) setTargetLanguage(value as TargetLanguage);
+            }}
+          >
+            <SelectTrigger className="w-full h-9 border-0 bg-surface-high text-on-surface rounded-lg">
+              <SelectValue>{TARGET_LANGUAGE_LABELS[targetLanguage]}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {TARGET_LANG_ENTRIES.map(([id, label]) => (
+                <SelectItem key={id} value={id}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
       {/* 3-Column Configuration Form */}
       <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-container p-4 sm:grid-cols-3">
         <label className="flex flex-col gap-1.5">
@@ -1046,20 +1126,32 @@ export function VideoFirstDropzone({
         </div>
       </div>
 
-      {/* Auto-Translate Option */}
-      <label className="flex cursor-pointer items-center gap-3 rounded-xl bg-surface-container px-4 py-3 text-sm text-on-surface">
-        <input
-          type="checkbox"
-          checked={autoTranslate}
-          disabled={studioBusy}
-          onChange={(e) => setAutoTranslate(e.target.checked)}
-          className="h-4.5 w-4.5 rounded bg-surface-highest border-outline-variant accent-primary shrink-0"
-        />
-        <span className="text-xs sm:text-sm leading-snug">
-          Tự động dịch ngay sang tiếng Việt sau khi Groq Whisper tách sub xong
-          (bỏ chọn nếu muốn duyệt Glossary trước)
-        </span>
-      </label>
+      {/* Auto-Translate Option (or Auto-Caption info when targetLanguage === 'none') */}
+      {targetLanguage === 'none' ? (
+        <div className="flex items-center gap-3 rounded-xl bg-surface-container px-4 py-3 text-xs sm:text-sm text-on-surface-variant">
+          <Sparkles className="h-4 w-4 text-primary shrink-0" />
+          <span className="leading-snug">
+            Chế độ <strong className="text-on-surface">Tạo phụ đề gốc (Auto-Caption)</strong>: tự tách lời từ tiếng trong video, thêm dấu câu &amp; ngắt câu thông minh bằng AI, mở thẳng Studio không cần dịch.
+          </span>
+        </div>
+      ) : (
+        <label className="flex cursor-pointer items-center gap-3 rounded-xl bg-surface-container px-4 py-3 text-sm text-on-surface">
+          <input
+            type="checkbox"
+            checked={autoTranslate}
+            disabled={studioBusy}
+            onChange={(e) => setAutoTranslate(e.target.checked)}
+            className="h-4.5 w-4.5 rounded bg-surface-highest border-outline-variant accent-primary shrink-0"
+          />
+          <span className="text-xs sm:text-sm leading-snug">
+            Tự động dịch ngay sang{' '}
+            <strong>
+              {targetLanguage === 'en-US' ? 'Tiếng Anh-Mỹ (en-US)' : 'Tiếng Việt'}
+            </strong>{' '}
+            sau khi ASR tách lời &amp; ngắt câu thông minh xong (bỏ chọn nếu muốn duyệt Từ điển trước)
+          </span>
+        </label>
+      )}
 
       {stage ? (
         <div className="flex items-center gap-3 rounded-lg bg-surface-container px-3 py-2 border border-outline-variant/60">

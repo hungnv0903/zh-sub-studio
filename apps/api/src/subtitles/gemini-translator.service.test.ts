@@ -192,6 +192,36 @@ describe('GeminiTranslatorService', () => {
       service.translateSubtitles(makeCues(1), { preset: 'documentary_tech' }),
     ).rejects.toThrow(/api key/i);
   });
+
+  it('builds natural American English (en-US) instructions when targetLanguage is en-US', async () => {
+    let capturedInstruction = '';
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req: GenAiInteractionRequest) => {
+          capturedInstruction = req.system_instruction;
+          return {
+            output_text: JSON.stringify([{ id: 1, vi: 'Master has arrived!' }]),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    const result = await service.translateSubtitles(makeCues(1), {
+      preset: 'douyin_entertainment',
+      sourceLanguage: 'zh',
+      targetLanguage: 'en-US',
+      rateLimitMs: 0,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(capturedInstruction).toMatch(/American English|en-US/i);
+    expect(result.cues[0]?.vi).toBe('Master has arrived!');
+  });
 });
 
 function extractLinesJson(input: string): string {

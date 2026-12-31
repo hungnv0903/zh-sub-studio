@@ -20,8 +20,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {
+  SOURCE_LANGUAGE_LABELS,
+  TARGET_LANGUAGE_LABELS,
   TRANSLATION_PRESET_LABELS,
   type SeriesItem,
+  type SourceLanguage,
+  type TargetLanguage,
   type TranslationPresetId,
 } from '@/lib/types';
 
@@ -33,12 +37,20 @@ interface UploadDialogProps {
     file: File;
     title?: string;
     preset: TranslationPresetId;
+    sourceLanguage: SourceLanguage;
+    targetLanguage: TargetLanguage;
     seriesId?: string;
   }) => Promise<void>;
 }
 
 const PRESET_ENTRIES = Object.entries(TRANSLATION_PRESET_LABELS) as Array<
   [TranslationPresetId, string]
+>;
+const SOURCE_LANG_ENTRIES = Object.entries(SOURCE_LANGUAGE_LABELS) as Array<
+  [SourceLanguage, string]
+>;
+const TARGET_LANG_ENTRIES = Object.entries(TARGET_LANGUAGE_LABELS) as Array<
+  [TargetLanguage, string]
 >;
 
 export function UploadDialog({
@@ -50,6 +62,8 @@ export function UploadDialog({
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [preset, setPreset] = useState<TranslationPresetId>('xianxia_costume');
+  const [sourceLanguage, setSourceLanguage] = useState<SourceLanguage>('zh');
+  const [targetLanguage, setTargetLanguage] = useState<TargetLanguage>('vi');
   const [seriesId, setSeriesId] = useState<string>('none');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +72,8 @@ export function UploadDialog({
     setFile(null);
     setTitle('');
     setPreset('xianxia_costume');
+    setSourceLanguage('zh');
+    setTargetLanguage('vi');
     setSeriesId('none');
     setError(null);
   };
@@ -76,6 +92,8 @@ export function UploadDialog({
         file,
         title: title.trim() || undefined,
         preset,
+        sourceLanguage,
+        targetLanguage,
         seriesId: seriesId === 'none' ? undefined : seriesId,
       });
       reset();
@@ -135,6 +153,50 @@ export function UploadDialog({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <span className="text-xs font-medium text-muted-foreground">Ngôn ngữ gốc</span>
+              <Select
+                value={sourceLanguage}
+                onValueChange={(value) => {
+                  if (value) setSourceLanguage(value as SourceLanguage);
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue>{SOURCE_LANGUAGE_LABELS[sourceLanguage]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {SOURCE_LANG_ENTRIES.map(([id, label]) => (
+                    <SelectItem key={id} value={id}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-xs font-medium text-muted-foreground">Phụ đề đầu ra</span>
+              <Select
+                value={targetLanguage}
+                onValueChange={(value) => {
+                  if (value) setTargetLanguage(value as TargetLanguage);
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue>{TARGET_LANGUAGE_LABELS[targetLanguage]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {TARGET_LANG_ENTRIES.map(([id, label]) => (
+                    <SelectItem key={id} value={id}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -4,7 +4,9 @@ import type {
   GlossaryEntry,
   LintIssue,
   PronounRule,
+  SourceLanguage,
   SubtitleCue,
+  TargetLanguage,
   TranslationPresetId,
 } from '../../subtitles/subtitle.types';
 
@@ -126,6 +128,22 @@ export class Project {
 
   @Prop({ required: true, default: 'utf-8' })
   encoding!: string;
+
+  @Prop({
+    type: String,
+    required: true,
+    enum: ['zh', 'vi', 'en', 'auto'],
+    default: 'zh',
+  })
+  sourceLanguage!: SourceLanguage;
+
+  @Prop({
+    type: String,
+    required: true,
+    enum: ['vi', 'en-US', 'none'],
+    default: 'vi',
+  })
+  targetLanguage!: TargetLanguage;
 
   @Prop({
     type: String,

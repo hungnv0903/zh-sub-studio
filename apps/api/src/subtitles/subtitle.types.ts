@@ -1,3 +1,6 @@
+export type SourceLanguage = 'zh' | 'vi' | 'en' | 'auto';
+export type TargetLanguage = 'vi' | 'en-US' | 'none';
+
 export type TranslationPresetId =
   | 'xianxia_costume'
   | 'modern_romance'
@@ -45,6 +48,7 @@ export interface LintIssue {
 export interface LinterOptions {
   maxLineLength?: number;
   maxCps?: number;
+  allowHanzi?: boolean;
 }
 
 export interface GlossaryEntry {
@@ -85,6 +89,8 @@ export interface TranslationChunk {
 
 export interface TranslationOptions {
   preset: TranslationPresetId;
+  sourceLanguage?: SourceLanguage;
+  targetLanguage?: TargetLanguage;
   glossary?: GlossaryEntry[];
   pronounRules?: PronounRule[];
   chunkSize?: number;
@@ -107,6 +113,8 @@ export interface TranslationResult {
 
 export interface GlossaryExtractionOptions {
   preset?: TranslationPresetId;
+  sourceLanguage?: SourceLanguage;
+  targetLanguage?: TargetLanguage;
   maxEntries?: number;
   apiKey?: string;
   model?: string;

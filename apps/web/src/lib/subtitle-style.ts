@@ -121,6 +121,7 @@ export interface DubbingVoicePreset {
   label: string;
   description: string;
   gender: 'female' | 'male';
+  locale: 'vi-VN' | 'en-US';
   provider: 'edge' | 'google';
   defaultRatePercent: number;
   defaultPitchHz: number;
@@ -132,6 +133,7 @@ export const DUBBING_VOICE_PRESETS: DubbingVoicePreset[] = [
     label: 'Chị Google — Nữ ổn định (Siêu nhanh)',
     description: 'Miễn phí, ổn định 100%, không bị giới hạn tốc độ hàng loạt',
     gender: 'female',
+    locale: 'vi-VN',
     provider: 'google',
     defaultRatePercent: 5,
     defaultPitchHz: 0,
@@ -139,8 +141,9 @@ export const DUBBING_VOICE_PRESETS: DubbingVoicePreset[] = [
   {
     id: 'hoaimy_natural',
     label: 'Hoài My — Nữ tự nhiên',
-    description: 'Mềm mại, tự nhiên cho vlog & đời sống (Edge-TTS)',
+    description: 'Mềm mại, tự nhiên cho vlog & đời sống (Azure / Edge-TTS)',
     gender: 'female',
+    locale: 'vi-VN',
     provider: 'edge',
     defaultRatePercent: 0,
     defaultPitchHz: 0,
@@ -148,8 +151,9 @@ export const DUBBING_VOICE_PRESETS: DubbingVoicePreset[] = [
   {
     id: 'hoaimy_review',
     label: 'Hoài My — Nữ review nhanh',
-    description: 'Giọng sáng, nhịp nhanh cho Douyin & TikTok (Edge-TTS)',
+    description: 'Giọng sáng, nhịp nhanh cho Douyin & TikTok (Azure / Edge-TTS)',
     gender: 'female',
+    locale: 'vi-VN',
     provider: 'edge',
     defaultRatePercent: 10,
     defaultPitchHz: 6,
@@ -157,8 +161,9 @@ export const DUBBING_VOICE_PRESETS: DubbingVoicePreset[] = [
   {
     id: 'namminh_warm',
     label: 'Nam Minh — Nam trầm ấm',
-    description: 'Chuẩn review phim, phân tích & tài liệu (Edge-TTS)',
+    description: 'Chuẩn review phim, phân tích & tài liệu (Azure / Edge-TTS)',
     gender: 'male',
+    locale: 'vi-VN',
     provider: 'edge',
     defaultRatePercent: 0,
     defaultPitchHz: 0,
@@ -166,11 +171,62 @@ export const DUBBING_VOICE_PRESETS: DubbingVoicePreset[] = [
   {
     id: 'namminh_drama',
     label: 'Nam Minh — Nam kể chuyện',
-    description: 'Giọng trầm sâu cho cổ trang & kịch tính (Edge-TTS)',
+    description: 'Giọng trầm sâu cho cổ trang & kịch tính (Azure / Edge-TTS)',
     gender: 'male',
+    locale: 'vi-VN',
     provider: 'edge',
     defaultRatePercent: 5,
     defaultPitchHz: -8,
+  },
+  {
+    id: 'en_us_jenny',
+    label: 'Jenny (US) — Nữ tự nhiên',
+    description: 'Giọng Anh-Mỹ mềm mại, chuẩn vlog & đời sống (Azure / Edge-TTS)',
+    gender: 'female',
+    locale: 'en-US',
+    provider: 'edge',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'en_us_aria',
+    label: 'Aria (US) — Nữ review năng động',
+    description: 'Giọng Anh-Mỹ sáng, cuốn hút cho TikTok & YouTube Shorts',
+    gender: 'female',
+    locale: 'en-US',
+    provider: 'edge',
+    defaultRatePercent: 8,
+    defaultPitchHz: 4,
+  },
+  {
+    id: 'en_us_guy',
+    label: 'Guy (US) — Nam kể chuyện / Review',
+    description: 'Giọng nam Mỹ trầm ấm, cực hợp review phim & giải thích',
+    gender: 'male',
+    locale: 'en-US',
+    provider: 'edge',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'en_us_davis',
+    label: 'Davis (US) — Nam trầm điện ảnh',
+    description: 'Giọng nam Mỹ sâu lắng, phù hợp phim kịch tính & tài liệu',
+    gender: 'male',
+    locale: 'en-US',
+    provider: 'edge',
+    defaultRatePercent: 0,
+    defaultPitchHz: -4,
+  },
+  {
+    id: 'google_en_female',
+    label: 'Google (US) — Nữ ổn định (Siêu nhanh)',
+    description: 'Miễn phí 100%, không bị giới hạn tốc độ, ổn định cho video dài',
+    gender: 'female',
+    locale: 'en-US',
+    provider: 'google',
+    defaultRatePercent: 5,
+    defaultPitchHz: 0,
   },
 ];
 

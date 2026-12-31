@@ -8,6 +8,7 @@ export function lintSubtitlesClient(
   cues: SubtitleCue[],
   maxLineLength: number = DEFAULT_MAX_LINE_LENGTH,
   maxCps: number = DEFAULT_MAX_CPS,
+  allowHanzi: boolean = false,
 ): LintIssue[] {
   const issues: LintIssue[] = [];
   const activeCues = cues.filter((c) => !c.disabled);
@@ -62,7 +63,7 @@ export function lintSubtitlesClient(
       }
     }
 
-    if (HANZI_REGEX.test(cue.vi)) {
+    if (!allowHanzi && HANZI_REGEX.test(cue.vi)) {
       issues.push({
         cueId: cue.id,
         code: 'UNTRANSLATED_HANZI',

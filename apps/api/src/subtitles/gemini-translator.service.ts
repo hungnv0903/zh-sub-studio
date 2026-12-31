@@ -12,7 +12,9 @@ import { withExponentialBackoff } from './retry';
 import type {
   GlossaryEntry,
   PronounRule,
+  SourceLanguage,
   SubtitleCue,
+  TargetLanguage,
   TranslatedOutputItem,
   TranslationContextItem,
   TranslationOptions,
@@ -118,17 +120,69 @@ function buildSystemInstruction(
   presetId: TranslationPresetId,
   glossary: GlossaryEntry[] | undefined,
   pronounRules: PronounRule[] | undefined,
+  sourceLanguage: SourceLanguage = 'zh',
+  targetLanguage: TargetLanguage = 'vi',
 ): string {
   const preset = TRANSLATION_PRESETS[presetId];
 
+  if (targetLanguage === 'en-US') {
+    const sourceLabel =
+      sourceLanguage === 'vi'
+        ? 'Vietnamese'
+        : sourceLanguage === 'en'
+          ? 'English'
+          : sourceLanguage === 'auto'
+            ? 'the source speech language'
+            : 'Chinese';
+
+    const glossaryEn =
+      glossary && glossary.length > 0
+        ? `\nMANDATORY GLOSSARY:\n${glossary
+            .map((e) => `- ${e.source} => ${e.target}${e.note ? ` (${e.note})` : ''}`)
+            .join('\n')}\n`
+        : '';
+    const pronounEn =
+      pronounRules && pronounRules.length > 0
+        ? `\nCHARACTER ADDRESS RULES:\n${pronounRules
+            .map(
+              (r) =>
+                `- ${r.speaker} to ${r.listener}: self="${r.selfPronoun}", address="${r.addressPronoun}"`,
+            )
+            .join('\n')}\n`
+        : '';
+
+    return [
+      `You are a professional ${sourceLabel} -> American English (en-US) subtitle translator for Content Creators.`,
+      `Genre: ${preset.enUsLabel}.`,
+      preset.enUsGuidance,
+      'Mandatory rules:',
+      '1. Translate ONLY lines in LINES_TO_TRANSLATE. Never re-translate READ_ONLY_CONTEXT.',
+      '2. Preserve every exact "id" value. Never drop, merge, or split ids.',
+      '3. Maintain smooth natural flow when one sentence spans multiple consecutive subtitle lines.',
+      '4. Output natural American English (en-US spelling & idioms) in the "vi" field with ZERO Chinese/Hanzi characters remaining. Keep subtitles concise for fast video pacing (<= 42 chars per line; insert "\\n" for balanced 2-line breaks when needed). Do NOT place trailing commas (,) or single periods (.) at the end of a subtitle line (keep ?, !, or ... only when needed).',
+      '5. Return strictly valid JSON array: [{"id": number, "vi": string}].',
+      glossaryEn,
+      pronounEn,
+    ]
+      .filter((part) => part.length > 0)
+      .join('\n');
+  }
+
+  const sourceLabelVi =
+    sourceLanguage === 'en'
+      ? 'Anh'
+      : sourceLanguage === 'auto'
+        ? 'gốc'
+        : 'Trung';
+
   return [
-    'Bạn là biên dịch viên phụ đề Trung -> Việt chuyên nghiệp dành cho Content Creator.',
+    `Bạn là biên dịch viên phụ đề ${sourceLabelVi} -> Việt chuyên nghiệp dành cho Content Creator.`,
     `Thể loại: ${preset.label}.`,
     preset.systemGuidance,
     'Quy tắc bắt buộc:',
     '1. Chỉ dịch các dòng trong LINES_TO_TRANSLATE. Không dịch lại phần READ_ONLY_CONTEXT.',
     '2. Giữ nguyên chính xác từng trường "id", không bỏ sót dòng, không gộp hay tách id.',
-    '3. Nối mạch ý tự nhiên khi một câu tiếng Trung trải dài qua nhiều dòng liên tiếp.',
+    '3. Nối mạch ý tự nhiên khi một câu trải dài qua nhiều dòng liên tiếp.',
     '4. Không để sót chữ Hán trong trường "vi". Dịch ngắn gọn, khớp nhịp đọc nhanh của từng câu; mỗi dòng tối đa 42 ký tự (nếu câu dài hãy chèn "\\n" để tách thành 2 dòng ngắn cân đối). KHÔNG đặt dấu phẩy (,) hoặc dấu chấm đơn (.) ở cuối dòng phụ đề (chỉ giữ ?, !, hoặc ... nếu thực sự cần).',
     '5. Trả về đúng JSON array dạng [{"id": number, "vi": string}].',
     formatGlossarySection(glossary),
@@ -268,6 +322,8 @@ export class GeminiTranslatorService {
       options.preset,
       options.glossary,
       options.pronounRules,
+      options.sourceLanguage ?? 'zh',
+      options.targetLanguage ?? 'vi',
     );
 
     const chunks = buildTranslationChunks(cues, chunkSize);

@@ -7,7 +7,12 @@ import {
   type GenAiClientFactory,
 } from './gemini-translator.service';
 import { withExponentialBackoff } from './retry';
-import type { SubtitleCue, TranslationPresetId } from './subtitle.types';
+import type {
+  SourceLanguage,
+  SubtitleCue,
+  TargetLanguage,
+  TranslationPresetId,
+} from './subtitle.types';
 import { TRANSLATION_PRESETS } from './translation-presets';
 
 export type YoutubeFormat = 'shorts' | 'long';
@@ -30,6 +35,8 @@ export interface YoutubeMetadataResult {
 export interface GenerateYoutubeMetadataOptions {
   projectTitle?: string;
   preset?: TranslationPresetId;
+  sourceLanguage?: SourceLanguage;
+  targetLanguage?: TargetLanguage;
   format?: YoutubeFormat;
   tone?: YoutubeTone;
   model?: string;
@@ -37,6 +44,13 @@ export interface GenerateYoutubeMetadataOptions {
   maxRetries?: number;
   retryBaseDelayMs?: number;
 }
+
+const TONE_LABELS_EN: Record<YoutubeTone, string> = {
+  curiosity: 'Curiosity-driven, high-CTR hook without spammy clickbait',
+  storytelling: 'Engaging storytelling / movie recap style with strong emotional hooks',
+  educational: 'Clear, concise, trustworthy educational explainer style',
+  entertainment: 'Punchy, fun, trend-aware American TikTok/Shorts entertainment tone',
+};
 
 const TONE_LABELS: Record<YoutubeTone, string> = {
   curiosity: 'Tò mò, giật tít tự nhiên, tạo điểm nhấn kịch tính (không spam quá lố)',
@@ -205,31 +219,52 @@ export class YoutubeMetadataService {
       options.model?.trim() ||
       this.configService.get<string>('GEMINI_MODEL')?.trim() ||
       DEFAULT_GEMINI_MODEL;
+    const isEnUs =
+      options.targetLanguage === 'en-US' ||
+      (options.targetLanguage === 'none' && options.sourceLanguage === 'en');
+
     const presetLabel = options.preset
-      ? TRANSLATION_PRESETS[options.preset].label
-      : 'Tổng hợp';
+      ? isEnUs
+        ? TRANSLATION_PRESETS[options.preset].enUsLabel
+        : TRANSLATION_PRESETS[options.preset].label
+      : isEnUs
+        ? 'General'
+        : 'Tổng hợp';
 
     const joinedScript = scriptLines.join('\n').slice(0, 6_500);
-    const formatGuide =
-      format === 'shorts'
-        ? 'Định dạng: YouTube Shorts (video dọc ngắn). Tiêu đề cực gọn (40–65 ký tự), đi thẳng vào điểm hấp dẫn nhất; mô tả ngắn gọn 2 đoạn + lời kêu gọi đăng ký kênh.'
-        : 'Định dạng: Video YouTube ngang tiêu chuẩn. Tiêu đề chuẩn SEO (50–72 ký tự) gợi tò mò rõ chủ đề; mô tả 2–3 đoạn mạch lạc tóm tắt giá trị video + lời kêu gọi bình luận/đăng ký kênh.';
+
+    const systemInstruction = isEnUs
+      ? [
+          'You are an expert American English (en-US) YouTube SEO & Growth strategist for Content Creators.',
+          `Video genre: ${presetLabel}.`,
+          format === 'shorts'
+            ? 'Format: YouTube Shorts (vertical short video). Write ultra-punchy titles (40-65 chars) leading with the strongest hook, plus a crisp 2-paragraph description and subscribe CTA.'
+            : 'Format: Standard horizontal YouTube video. Write SEO-optimized titles (50-72 chars) sparking curiosity, plus a structured 2-3 paragraph description summarizing the video value and a comment/subscribe CTA.',
+          `Tone: ${TONE_LABELS_EN[tone]}.`,
+          'Mandatory rules:',
+          '- Write 100% natural American English (en-US spelling) faithful to the script below; never invent events not in the video.',
+          '- Do NOT include markdown formatting (** or __) in titles or description so creators can paste directly into YouTube Studio.',
+          '- Return strictly a JSON object matching the schema.',
+        ].join('\n')
+      : [
+          'Bạn là chuyên gia tối ưu nội dung & SEO YouTube tiếng Việt cho Content Creator.',
+          `Thể loại video: ${presetLabel}.`,
+          format === 'shorts'
+            ? 'Định dạng: YouTube Shorts (video dọc ngắn). Tiêu đề cực gọn (40–65 ký tự), đi thẳng vào điểm hấp dẫn nhất; mô tả ngắn gọn 2 đoạn + lời kêu gọi đăng ký kênh.'
+            : 'Định dạng: Video YouTube ngang tiêu chuẩn. Tiêu đề chuẩn SEO (50–72 ký tự) gợi tò mò rõ chủ đề; mô tả 2–3 đoạn mạch lạc tóm tắt giá trị video + lời kêu gọi bình luận/đăng ký kênh.',
+          `Phong cách viết: ${TONE_LABELS[tone]}.`,
+          'Nguyên tắc bắt buộc:',
+          '- Viết 100% tiếng Việt tự nhiên, sát nội dung kịch bản bên dưới, không bịa đặt chi tiết không có trong video.',
+          '- Không dùng ký tự markdown (** hoặc __) trong tiêu đề hoặc mô tả để người dùng dán thẳng lên YouTube.',
+          '- Trả về đúng JSON object theo lược đồ quy định.',
+        ].join('\n');
 
     const client = this.clientFactory(this.resolveApiKey(options.apiKey));
     const response = await withExponentialBackoff(
       () =>
         client.interactions.create({
           model,
-          system_instruction: [
-            'Bạn là chuyên gia tối ưu nội dung & SEO YouTube tiếng Việt cho Content Creator.',
-            `Thể loại video: ${presetLabel}.`,
-            formatGuide,
-            `Phong cách viết: ${TONE_LABELS[tone]}.`,
-            'Nguyên tắc bắt buộc:',
-            '- Viết 100% tiếng Việt tự nhiên, sát nội dung kịch bản bên dưới, không bịa đặt chi tiết không có trong video.',
-            '- Không dùng ký tự markdown (** hoặc __) trong tiêu đề hoặc mô tả để người dùng dán thẳng lên YouTube.',
-            '- Trả về đúng JSON object theo lược đồ quy định.',
-          ].join('\n'),
+          system_instruction: systemInstruction,
           input: [
             options.projectTitle ? `Tên dự án hiện tại: ${options.projectTitle}` : '',
             'Kịch bản video:',

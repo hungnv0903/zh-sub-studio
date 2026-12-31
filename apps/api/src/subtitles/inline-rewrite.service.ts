@@ -10,7 +10,9 @@ import { withExponentialBackoff } from './retry';
 import type {
   GlossaryEntry,
   PronounRule,
+  SourceLanguage,
   SubtitleCue,
+  TargetLanguage,
   TranslationPresetId,
 } from './subtitle.types';
 import { TRANSLATION_PRESETS } from './translation-presets';
@@ -27,6 +29,8 @@ export interface InlineRewriteRequest {
   previousCues?: SubtitleCue[];
   nextCues?: SubtitleCue[];
   preset: TranslationPresetId;
+  sourceLanguage?: SourceLanguage;
+  targetLanguage?: TargetLanguage;
   glossary?: GlossaryEntry[];
   pronounRules?: PronounRule[];
   apiKey?: string;
@@ -136,19 +140,37 @@ export class InlineRewriteService {
         `- ${r.speaker} -> ${r.listener}: tự xưng "${r.selfPronoun}", gọi "${r.addressPronoun}"`,
     );
 
-    const systemInstruction = [
-      'Bạn là biên tập viên phụ đề Trung -> Việt.',
-      `Thể loại: ${preset.label}. ${preset.systemGuidance}`,
-      'Đề xuất đúng 3 phương án viết lại cho câu phụ đề mục tiêu:',
-      '1. "shorter": ngắn gọn súc tích hơn (dễ đọc, giảm CPS).',
-      '2. "natural": tự nhiên, mượt mà, giàu cảm xúc hội thoại.',
-      '3. "sino_vietnamese": thiên về văn phong/từ Hán Việt chuẩn mực hơn.',
-      'Không để sót chữ Hán. Trả về đúng JSON array theo lược đồ.',
-      glossaryLines.length > 0 ? `\nTỪ ĐIỂN:\n${glossaryLines.join('\n')}` : '',
-      pronounLines.length > 0 ? `\nXƯNG HÔ:\n${pronounLines.join('\n')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const isEnUs =
+      request.targetLanguage === 'en-US' ||
+      (request.targetLanguage === 'none' && request.sourceLanguage === 'en');
+
+    const systemInstruction = isEnUs
+      ? [
+          'You are a professional American English (en-US) subtitle editor.',
+          `Genre: ${preset.enUsLabel}. ${preset.enUsGuidance}`,
+          'Propose exactly 3 rewrite options for the target subtitle line:',
+          '1. "shorter": tighter and punchier (easier to read, lower CPS).',
+          '2. "natural": smooth, idiomatic conversational American English.',
+          '3. "sino_vietnamese": more formal, literary, or faithful to original nuance.',
+          'Leave ZERO Hanzi characters. Return strictly a JSON array matching the schema.',
+          glossaryLines.length > 0 ? `\nGLOSSARY:\n${glossaryLines.join('\n')}` : '',
+          pronounLines.length > 0 ? `\nADDRESS RULES:\n${pronounLines.join('\n')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
+          'Bạn là biên tập viên phụ đề Trung -> Việt.',
+          `Thể loại: ${preset.label}. ${preset.systemGuidance}`,
+          'Đề xuất đúng 3 phương án viết lại cho câu phụ đề mục tiêu:',
+          '1. "shorter": ngắn gọn súc tích hơn (dễ đọc, giảm CPS).',
+          '2. "natural": tự nhiên, mượt mà, giàu cảm xúc hội thoại.',
+          '3. "sino_vietnamese": thiên về văn phong/từ Hán Việt chuẩn mực hơn.',
+          'Không để sót chữ Hán. Trả về đúng JSON array theo lược đồ.',
+          glossaryLines.length > 0 ? `\nTỪ ĐIỂN:\n${glossaryLines.join('\n')}` : '',
+          pronounLines.length > 0 ? `\nXƯNG HÔ:\n${pronounLines.join('\n')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
 
     const payload = {
       previousContext: sanitizeCueContext(request.previousCues),

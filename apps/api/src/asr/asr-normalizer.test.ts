@@ -89,4 +89,54 @@ describe('asr-normalizer smart splitting', () => {
     expect(cues[0]!.endMs).toBe(16180);
     expect(cues[1]!.startMs).toBe(16180);
   });
+
+  it('uses lookback scoring on Chinese sentence particles and micro-pauses instead of hard-chopping at 16 chars', () => {
+    // Reproduces the exact user-reported Chinese speech without punctuation
+    const chars = Array.from(
+      '怎么样抓一个小时那山鱼给谁呢山鱼是我的我给你拿钱你拿好多钱你只敢说你只敢说我自己说',
+    );
+    const words = chars.map((ch, idx) => {
+      // Simulate tiny natural breathing gap (140ms < 300ms pauseSplitMs) after '呢' (idx 13) and '钱' (idx 23)
+      const extraOffset = (idx > 13 ? 0.14 : 0) + (idx > 23 ? 0.14 : 0);
+      const start = idx * 0.18 + extraOffset;
+      return { word: ch, start, end: start + 0.16 };
+    });
+
+    const cues = normalizeWhisperWords(words, { language: 'zh' });
+    // First cue should end cleanly right after '呢' instead of dragging '山鱼' into cue 1
+    expect(cues[0]?.zh).toBe('怎么样抓一个小时那山鱼给谁呢');
+    expect(cues[1]?.zh.startsWith('山鱼')).toBe(true);
+  });
+
+  it('preserves word boundaries and wider readable limits for Latin languages (vi/en)', () => {
+    const tokens = [
+      'Xin',
+      ' chào',
+      ' các',
+      ' bạn,',
+      ' hôm',
+      ' nay',
+      ' chúng',
+      ' ta',
+      ' sẽ',
+      ' đi',
+      ' bắt',
+      ' lươn',
+      ' đồng',
+      ' ngoài',
+      ' ruộng',
+      ' nhé.',
+    ];
+    const words = tokens.map((word, idx) => ({
+      word,
+      start: idx * 0.2,
+      end: idx * 0.2 + 0.18,
+    }));
+
+    const cues = normalizeWhisperWords(words, { language: 'vi' });
+    expect(cues.length).toBeGreaterThanOrEqual(1);
+    expect(cues.length).toBeLessThanOrEqual(3);
+    // Joined text must preserve spaces between words cleanly
+    expect(cues.map((c) => c.zh).join(' ')).toContain('chúng ta sẽ đi bắt lươn đồng');
+  });
 });

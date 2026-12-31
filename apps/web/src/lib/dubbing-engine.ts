@@ -127,7 +127,7 @@ export function computeDubbingCueHash(
   pitchHz: number,
 ): string {
   const normalized = cleanSubtitleForDubbing(text);
-  const effectivePitch = voiceId === 'google_vi_female' ? 0 : pitchHz;
+  const effectivePitch = voiceId.startsWith('google_') ? 0 : pitchHz;
   return `v3|${voiceId}|${effectivePitch}|${normalized}`;
 }
 
@@ -288,7 +288,7 @@ export function isMatchingDubbingProvider(
   voiceId: string,
 ): boolean {
   if (!provider) return false;
-  if (voiceId === 'google_vi_female') {
+  if (voiceId.startsWith('google_')) {
     return provider === 'google';
   }
   return provider === 'azure' || provider === 'edge';
@@ -331,7 +331,7 @@ export async function synthesizeProjectDubbing(params: {
   unifiedToVoiceId: string | null;
 }> {
   const { cues, config, existingClips, signal, onProgress } = params;
-  const isGoogleVoice = config.voiceId === 'google_vi_female';
+  const isGoogleVoice = config.voiceId.startsWith('google_');
 
   // Azure Speech handles 2 concurrent calls smoothly (and backend auto-serializes Edge-TTS
   // if Azure is not configured), while free Google TTS handles 3 parallel lines effortlessly.

@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import { Model, Types } from 'mongoose';
 import { AsrService } from '../asr/asr.service';
+import { SubtitleResegmenterService } from '../asr/subtitle-resegmenter.service';
 import { Series, type SeriesDocument } from '../series/schemas/series.schema';
 import { buildAss, parseAssBuffer } from '../subtitles/ass-parser';
 import { DEFAULT_CHUNK_SIZE } from '../subtitles/chunk-planner';
@@ -30,6 +31,7 @@ import {
   ExtractGlossaryDto,
   GenerateYoutubeMetadataDto,
   ReplaceCuesDto,
+  ResegmentProjectDto,
   RewriteCueDto,
   StartTranslationDto,
   UpdateCuesDto,
@@ -56,6 +58,7 @@ export class ProjectsService {
     private readonly inlineRewriteService: InlineRewriteService,
     private readonly youtubeMetadataService: YoutubeMetadataService,
     private readonly asrService: AsrService,
+    private readonly subtitleResegmenter: SubtitleResegmenterService,
     private readonly eventsService: TranslationEventsService,
   ) {}
 
@@ -105,7 +108,16 @@ export class ProjectsService {
       seriesPreset = seriesPreset ?? series.preset;
     }
 
-    const lintIssues = lintSubtitles(parsed.cues);
+    const sourceLanguage = dto.sourceLanguage ?? 'zh';
+    const targetLanguage = dto.targetLanguage ?? 'vi';
+    const isSameLanguageCaption = targetLanguage === 'none';
+    const initialCues = isSameLanguageCaption
+      ? parsed.cues.map((cue) => ({ ...cue, vi: cue.vi ?? cue.zh }))
+      : parsed.cues;
+    const totalChunks = Math.ceil(initialCues.length / DEFAULT_CHUNK_SIZE);
+    const lintIssues = lintSubtitles(initialCues, {
+      allowHanzi: isSameLanguageCaption,
+    });
     const defaultTitle = file.originalname.replace(/\.(srt|ass)$/i, '');
 
     return this.projectModel.create({
@@ -115,15 +127,17 @@ export class ProjectsService {
       originalFilename: file.originalname,
       sourceFormat,
       encoding: parsed.encoding,
+      sourceLanguage,
+      targetLanguage,
       preset: seriesPreset ?? 'xianxia_costume',
-      status: 'draft',
-      cues: parsed.cues,
+      status: isSameLanguageCaption ? 'completed' : 'draft',
+      cues: initialCues,
       glossary: seriesGlossary,
       pronounRules: seriesPronouns,
       lintIssues,
       missingIds: [],
-      completedChunks: 0,
-      totalChunks: Math.ceil(parsed.cues.length / DEFAULT_CHUNK_SIZE),
+      completedChunks: isSameLanguageCaption ? totalChunks : 0,
+      totalChunks,
     });
   }
 
@@ -138,12 +152,17 @@ export class ProjectsService {
       throw new BadRequestException('Compressed audio file is required for ASR.');
     }
 
+    const sourceLanguage = dto.sourceLanguage ?? 'zh';
+    const targetLanguage = dto.targetLanguage ?? 'vi';
+    const isSameLanguageCaption = targetLanguage === 'none';
+
     let asrResult;
     try {
       asrResult = await this.asrService.transcribeAudio({
         buffer: file.buffer,
         filename: file.originalname,
         mimeType: file.mimetype || 'audio/mpeg',
+        language: sourceLanguage,
         apiKey: groqApiKey,
         geminiApiKey,
       });
@@ -153,8 +172,24 @@ export class ProjectsService {
     }
 
     if (asrResult.cues.length === 0) {
-      throw new BadRequestException('No Chinese speech detected in audio track.');
+      throw new BadRequestException('No speech detected in audio track.');
     }
+
+    // Layer 3: AI Semantic Re-Segmentation using exact Whisper word-level timestamps
+    // (automatically falls back to Layer 2 smart lookback cues if no Gemini key or mismatch)
+    const resegmented = await this.subtitleResegmenter.resegment({
+      cues: asrResult.cues,
+      words: asrResult.words,
+      sourceLanguage:
+        sourceLanguage === 'auto' && asrResult.detectedLanguage
+          ? asrResult.detectedLanguage
+          : sourceLanguage,
+      apiKey: geminiApiKey,
+    });
+
+    const finalCues = isSameLanguageCaption
+      ? resegmented.cues.map((cue) => ({ ...cue, vi: cue.zh }))
+      : resegmented.cues;
 
     let seriesGlossary: GlossaryEntry[] = [];
     let seriesPronouns: PronounRule[] = [];
@@ -172,7 +207,10 @@ export class ProjectsService {
       seriesPreset = seriesPreset ?? series.preset;
     }
 
-    const lintIssues = lintSubtitles(asrResult.cues);
+    const totalChunks = Math.ceil(finalCues.length / DEFAULT_CHUNK_SIZE);
+    const lintIssues = lintSubtitles(finalCues, {
+      allowHanzi: isSameLanguageCaption,
+    });
     const defaultTitle = file.originalname.replace(/\.(mp3|ogg|wav|m4a|flac|opus|webm)$/i, '');
 
     return this.projectModel.create({
@@ -182,15 +220,17 @@ export class ProjectsService {
       originalFilename: file.originalname,
       sourceFormat: 'asr',
       encoding: 'utf-8',
+      sourceLanguage,
+      targetLanguage,
       preset: seriesPreset ?? 'xianxia_costume',
-      status: 'draft',
-      cues: asrResult.cues,
+      status: isSameLanguageCaption ? 'completed' : 'draft',
+      cues: finalCues,
       glossary: seriesGlossary,
       pronounRules: seriesPronouns,
       lintIssues,
       missingIds: [],
-      completedChunks: 0,
-      totalChunks: Math.ceil(asrResult.cues.length / DEFAULT_CHUNK_SIZE),
+      completedChunks: isSameLanguageCaption ? totalChunks : 0,
+      totalChunks,
     });
   }
 
@@ -216,10 +256,19 @@ export class ProjectsService {
     dto: UpdateProjectMetaDto,
     userId?: string,
   ): Promise<ProjectDocument> {
-    await this.findById(id, userId);
+    const existing = await this.findById(id, userId);
     const update: Record<string, unknown> = {};
     if (dto.title !== undefined) update.title = dto.title;
     if (dto.preset !== undefined) update.preset = dto.preset;
+    if (dto.sourceLanguage !== undefined) {
+      update.sourceLanguage = dto.sourceLanguage;
+    }
+    if (dto.targetLanguage !== undefined) {
+      update.targetLanguage = dto.targetLanguage;
+      update.lintIssues = lintSubtitles(existing.cues, {
+        allowHanzi: dto.targetLanguage === 'none',
+      });
+    }
     if (dto.glossary !== undefined) update.glossary = dto.glossary;
     if (dto.pronounRules !== undefined) update.pronounRules = dto.pronounRules;
     if (dto.studioConfig !== undefined) update.studioConfig = dto.studioConfig;
@@ -272,7 +321,9 @@ export class ProjectsService {
       };
     });
 
-    const lintIssues = lintSubtitles(nextCues);
+    const lintIssues = lintSubtitles(nextCues, {
+      allowHanzi: project.targetLanguage === 'none',
+    });
     const updated = await this.projectModel
       .findByIdAndUpdate(
         id,
@@ -297,8 +348,10 @@ export class ProjectsService {
     dto: ReplaceCuesDto,
     userId?: string,
   ): Promise<ProjectDocument> {
-    await this.findById(id, userId);
-    const lintIssues = lintSubtitles(dto.cues);
+    const project = await this.findById(id, userId);
+    const lintIssues = lintSubtitles(dto.cues, {
+      allowHanzi: project.targetLanguage === 'none',
+    });
     const updated = await this.projectModel
       .findByIdAndUpdate(
         id,
@@ -317,6 +370,86 @@ export class ProjectsService {
       throw new NotFoundException(`Project "${id}" not found.`);
     }
     return updated;
+  }
+
+  async resegmentCues(
+    id: string,
+    dto: ResegmentProjectDto,
+    byokApiKey?: string,
+    userId?: string,
+  ): Promise<{
+    project: ProjectDocument;
+    applied: boolean;
+    beforeCount: number;
+    afterCount: number;
+  }> {
+    const project = await this.findById(id, userId);
+    const beforeCount = project.cues.length;
+    if (beforeCount === 0) {
+      return { project, applied: false, beforeCount: 0, afterCount: 0 };
+    }
+
+    const result = await this.subtitleResegmenter.resegment({
+      cues: project.cues.map((c) => ({
+        id: c.id,
+        startTime: c.startTime,
+        endTime: c.endTime,
+        startMs: c.startMs,
+        endMs: c.endMs,
+        zh: c.zh,
+        vi: c.vi,
+        disabled: c.disabled,
+      })),
+      sourceLanguage: project.sourceLanguage ?? 'zh',
+      apiKey: byokApiKey,
+      model: dto.model,
+    });
+
+    if (!result.applied) {
+      return {
+        project,
+        applied: false,
+        beforeCount,
+        afterCount: beforeCount,
+      };
+    }
+
+    const isSameLanguageCaption = project.targetLanguage === 'none';
+    const nextCues = isSameLanguageCaption
+      ? result.cues.map((c) => ({ ...c, vi: c.zh }))
+      : result.cues;
+    const totalChunks = Math.ceil(nextCues.length / DEFAULT_CHUNK_SIZE);
+    const lintIssues = lintSubtitles(nextCues, {
+      allowHanzi: isSameLanguageCaption,
+    });
+
+    const updated = await this.projectModel
+      .findByIdAndUpdate(
+        id,
+        {
+          $set: {
+            cues: nextCues,
+            lintIssues,
+            totalChunks,
+            completedChunks: isSameLanguageCaption ? totalChunks : 0,
+            status: isSameLanguageCaption ? 'completed' : 'draft',
+            missingIds: [],
+          },
+        },
+        { new: true },
+      )
+      .exec();
+
+    if (!updated) {
+      throw new NotFoundException(`Project "${id}" not found.`);
+    }
+
+    return {
+      project: updated,
+      applied: true,
+      beforeCount,
+      afterCount: nextCues.length,
+    };
   }
 
   async remove(id: string, userId?: string): Promise<{ deleted: true; id: string }> {
@@ -340,6 +473,8 @@ export class ProjectsService {
     try {
       extracted = await this.glossaryExtractor.extractGlossary(project.cues, {
         preset: dto.preset ?? project.preset,
+        sourceLanguage: project.sourceLanguage ?? 'zh',
+        targetLanguage: project.targetLanguage ?? 'vi',
         maxEntries: dto.maxEntries ?? 30,
         model: dto.model,
         apiKey: byokApiKey,
@@ -375,6 +510,11 @@ export class ProjectsService {
     userId?: string,
   ): Promise<{ jobId: string; projectId: string; status: 'queued'; totalChunks: number }> {
     const project = await this.findById(id, userId);
+    if (project.targetLanguage === 'none') {
+      throw new BadRequestException(
+        'Dự án đang ở chế độ Tạo phụ đề gốc (không dịch). Hãy chuyển ngôn ngữ đích sang Tiếng Việt hoặc Tiếng Anh-Mỹ nếu muốn dịch.',
+      );
+    }
     const totalChunks = Math.ceil(project.cues.length / DEFAULT_CHUNK_SIZE);
     const jobId = randomUUID();
 
@@ -479,6 +619,8 @@ export class ProjectsService {
         previousCues,
         nextCues,
         preset: dto.preset ?? project.preset,
+        sourceLanguage: project.sourceLanguage ?? 'zh',
+        targetLanguage: project.targetLanguage ?? 'vi',
         glossary: project.glossary,
         pronounRules: project.pronounRules,
         model: dto.model,
@@ -508,6 +650,8 @@ export class ProjectsService {
         {
           projectTitle: project.title,
           preset: project.preset,
+          sourceLanguage: project.sourceLanguage ?? 'zh',
+          targetLanguage: project.targetLanguage ?? 'vi',
           format: dto.format,
           tone: dto.tone,
           model: dto.model,

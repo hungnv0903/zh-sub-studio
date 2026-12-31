@@ -78,10 +78,74 @@ export const VIETNAMESE_VOICES: DubbingVoice[] = [
   },
 ];
 
+export const ENGLISH_US_VOICES: DubbingVoice[] = [
+  {
+    id: 'en_us_jenny',
+    provider: 'edge',
+    edgeVoice: 'en-US-JennyNeural',
+    label: 'Jenny (US) — Nữ tự nhiên',
+    description: 'Giọng Mỹ mềm mại, chuẩn vlog & đời sống (Azure / Edge-TTS)',
+    gender: 'female',
+    locale: 'en-US',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'en_us_aria',
+    provider: 'edge',
+    edgeVoice: 'en-US-AriaNeural',
+    label: 'Aria (US) — Nữ review năng động',
+    description: 'Giọng Mỹ sáng, cuốn hút cho TikTok & YouTube Shorts',
+    gender: 'female',
+    locale: 'en-US',
+    defaultRatePercent: 8,
+    defaultPitchHz: 4,
+  },
+  {
+    id: 'en_us_guy',
+    provider: 'edge',
+    edgeVoice: 'en-US-GuyNeural',
+    label: 'Guy (US) — Nam kể chuyện / Review',
+    description: 'Giọng nam Mỹ trầm ấm, cực hợp review phim & giải thích',
+    gender: 'male',
+    locale: 'en-US',
+    defaultRatePercent: 0,
+    defaultPitchHz: 0,
+  },
+  {
+    id: 'en_us_davis',
+    provider: 'edge',
+    edgeVoice: 'en-US-DavisNeural',
+    label: 'Davis (US) — Nam trầm điện ảnh',
+    description: 'Giọng nam Mỹ sâu lắng, phù hợp phim kịch tính & tài liệu',
+    gender: 'male',
+    locale: 'en-US',
+    defaultRatePercent: 0,
+    defaultPitchHz: -4,
+  },
+  {
+    id: 'google_en_female',
+    provider: 'google',
+    edgeVoice: 'google-en-female',
+    label: 'Google (US) — Nữ ổn định (Siêu nhanh)',
+    description: 'Miễn phí 100%, không bị giới hạn tốc độ, ổn định cho video dài',
+    gender: 'female',
+    locale: 'en-US',
+    defaultRatePercent: 5,
+    defaultPitchHz: 0,
+  },
+];
+
+export const ALL_DUBBING_VOICES: DubbingVoice[] = [
+  ...VIETNAMESE_VOICES,
+  ...ENGLISH_US_VOICES,
+];
+
 export interface TtsSynthesizeOptions {
   voice: string;
   rate: string;
   pitch: string;
+  locale?: string;
 }
 
 export interface TtsEngine {
@@ -89,7 +153,7 @@ export interface TtsEngine {
 }
 
 export interface GoogleTtsEngine {
-  synthesizeMp3(text: string): Promise<Buffer>;
+  synthesizeMp3(text: string, lang?: string): Promise<Buffer>;
 }
 
 export interface AzureTtsCredentials {
@@ -133,7 +197,11 @@ export function buildAzureSsml(
   const safeVoice = escapeXml(options.voice);
   const safeRate = escapeXml(options.rate);
   const safePitch = escapeXml(options.pitch);
-  return `<speak version='1.0' xml:lang='vi-VN'><voice xml:lang='vi-VN' name='${safeVoice}'><prosody rate='${safeRate}' pitch='${safePitch}'>${safeText}</prosody></voice></speak>`;
+  const inferredLocale =
+    options.locale ||
+    (options.voice.startsWith('en-US') ? 'en-US' : 'vi-VN');
+  const safeLocale = escapeXml(inferredLocale);
+  return `<speak version='1.0' xml:lang='${safeLocale}'><voice xml:lang='${safeLocale}' name='${safeVoice}'><prosody rate='${safeRate}' pitch='${safePitch}'>${safeText}</prosody></voice></speak>`;
 }
 
 const defaultAzureTtsEngine: AzureTtsEngine = {
@@ -209,12 +277,13 @@ export function splitGoogleTtsChunks(text: string, maxChars: number = 180): stri
 }
 
 const defaultGoogleTtsEngine: GoogleTtsEngine = {
-  synthesizeMp3: async (text: string) => {
+  synthesizeMp3: async (text: string, lang: string = 'vi') => {
     const parts = splitGoogleTtsChunks(text, 180);
     const buffers: Buffer[] = [];
+    const tl = lang.toLowerCase().startsWith('en') ? 'en' : 'vi';
 
     for (const part of parts) {
-      const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=${encodeURIComponent(part)}`;
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${encodeURIComponent(part)}`;
       const response = await fetch(url, {
         headers: {
           'User-Agent':
@@ -291,15 +360,15 @@ function normalizePitch(pitchHz?: number): string {
 }
 
 function resolveVoicePreset(requested?: string): DubbingVoice {
-  const byPreset = VIETNAMESE_VOICES.find((v) => v.id === requested);
+  const byPreset = ALL_DUBBING_VOICES.find((v) => v.id === requested);
   if (byPreset) return byPreset;
 
-  const byRawEdgeVoice = VIETNAMESE_VOICES.find(
+  const byRawEdgeVoice = ALL_DUBBING_VOICES.find(
     (v) => v.edgeVoice === requested,
   );
   if (byRawEdgeVoice) return byRawEdgeVoice;
 
-  return VIETNAMESE_VOICES[0]!;
+  return ALL_DUBBING_VOICES[0]!;
 }
 
 @Injectable()
@@ -352,7 +421,7 @@ export class DubbingService {
   }
 
   listVoices(): DubbingVoice[] {
-    return VIETNAMESE_VOICES;
+    return ALL_DUBBING_VOICES;
   }
 
   /**
@@ -400,10 +469,13 @@ export class DubbingService {
     }
 
     const preset = resolveVoicePreset(params.voice);
+    const googleLang = preset.locale.toLowerCase().startsWith('en') ? 'en' : undefined;
 
     // Direct Google TTS preset (free, zero Gemini tokens, immune to Edge throttling)
     if (preset.provider === 'google') {
-      const buffer = await this.googleEngine.synthesizeMp3(cleanText);
+      const buffer = googleLang
+        ? await this.googleEngine.synthesizeMp3(cleanText, googleLang)
+        : await this.googleEngine.synthesizeMp3(cleanText);
       return {
         buffer,
         mimeType: 'audio/mpeg',
@@ -424,6 +496,7 @@ export class DubbingService {
       voice: preset.edgeVoice,
       rate: normalizeRate(effectiveRate),
       pitch: normalizePitch(effectivePitch),
+      ...(preset.locale !== 'vi-VN' ? { locale: preset.locale } : {}),
     };
 
     // Official Microsoft Azure Speech REST API (same vi-VN-HoaiMyNeural / NamMinhNeural voice,
@@ -489,7 +562,9 @@ export class DubbingService {
       allowFallback &&
       Date.now() < this.edgeCooldownUntil
     ) {
-      const fallbackBuffer = await this.googleEngine.synthesizeMp3(cleanText);
+      const fallbackBuffer = googleLang
+        ? await this.googleEngine.synthesizeMp3(cleanText, googleLang)
+        : await this.googleEngine.synthesizeMp3(cleanText);
       return {
         buffer: fallbackBuffer,
         mimeType: 'audio/mpeg',

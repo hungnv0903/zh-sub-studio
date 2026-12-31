@@ -9,7 +9,9 @@ import type {
   ResolvedSocialVideo,
   RewriteOption,
   SeriesItem,
+  SourceLanguage,
   StudioConfigSnapshot,
+  TargetLanguage,
   TranslationPresetId,
   TranslationProgressEvent,
   YoutubeFormat,
@@ -149,6 +151,8 @@ export const apiClient = {
     file: File;
     title?: string;
     preset: TranslationPresetId;
+    sourceLanguage?: SourceLanguage;
+    targetLanguage?: TargetLanguage;
     seriesId?: string;
   }): Promise<ProjectDetail> {
     const formData = new FormData();
@@ -157,6 +161,12 @@ export const apiClient = {
       formData.append('title', params.title.trim());
     }
     formData.append('preset', params.preset);
+    if (params.sourceLanguage) {
+      formData.append('sourceLanguage', params.sourceLanguage);
+    }
+    if (params.targetLanguage) {
+      formData.append('targetLanguage', params.targetLanguage);
+    }
     if (params.seriesId) {
       formData.append('seriesId', params.seriesId);
     }
@@ -172,6 +182,8 @@ export const apiClient = {
       audioFile: File;
       title?: string;
       preset: TranslationPresetId;
+      sourceLanguage?: SourceLanguage;
+      targetLanguage?: TargetLanguage;
       seriesId?: string;
     },
     groqApiKey?: string,
@@ -183,6 +195,12 @@ export const apiClient = {
       formData.append('title', params.title.trim());
     }
     formData.append('preset', params.preset);
+    if (params.sourceLanguage) {
+      formData.append('sourceLanguage', params.sourceLanguage);
+    }
+    if (params.targetLanguage) {
+      formData.append('targetLanguage', params.targetLanguage);
+    }
     if (params.seriesId) {
       formData.append('seriesId', params.seriesId);
     }
@@ -202,6 +220,8 @@ export const apiClient = {
     payload: Partial<{
       title: string;
       preset: TranslationPresetId;
+      sourceLanguage: SourceLanguage;
+      targetLanguage: TargetLanguage;
       glossary: GlossaryEntry[];
       pronounRules: PronounRule[];
       studioConfig: StudioConfigSnapshot;
@@ -257,6 +277,26 @@ export const apiClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cues }),
       },
+    );
+  },
+
+  resegmentProject(
+    id: string,
+    byokApiKey?: string,
+  ): Promise<{
+    project: ProjectDetail;
+    applied: boolean;
+    beforeCount: number;
+    afterCount: number;
+  }> {
+    return requestJson(
+      `/projects/${encodeURIComponent(id)}/resegment`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+      { geminiApiKey: byokApiKey },
     );
   },
 

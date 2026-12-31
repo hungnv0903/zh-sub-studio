@@ -40,3 +40,19 @@
 
 ## 3. Nhạc nền tùy chọn (BGM — Dự kiến sau)
 - Hỗ trợ ghép thêm 1 track nhạc nền `.mp3` tự chọn kèm thanh điều chỉnh âm lượng riêng khi người dùng muốn xuất sẵn nhạc nền (hiện ưu tiên để người dùng chọn trực tiếp trên kho nhạc bản quyền của YouTube Shorts / Facebook Reels để tránh gậy bản quyền).
+
+---
+
+## 4. Tối ưu ngắt câu & tách dòng phụ đề thông minh sau ASR (🟢 Đã hoàn thành `2027-01-01`)
+
+**Vấn đề thực tế:** Khi video thoại nhanh/nói chuyện đời thường (ví dụ: `"怎么样抓一个小时那山鱼给谁呢山鱼"` / `"是我的我给你拿钱你拿好多钱你只敢"` / `"说你只敢说我自己说"`), Groq Whisper không xuất dấu câu và bộ chuẩn hóa cắt cứng đúng mốc `16` ký tự, dẫn đến kéo nhầm từ của câu sau lên đuôi câu trước hoặc chặt đôi cụm từ (làm bản dịch và lồng tiếng bị cụt/đứt mạch).
+
+**Hướng giải quyết 3 tầng (giữ nguyên 100% mốc thời gian & Timestamp Isolation):**
+1. **Tầng 1 — Bật dấu câu ngay từ Groq Whisper (`apps/api/src/asr/asr.service.ts`):**
+   - Truyền `prompt` ngắn gợi ý tiếng Trung Giản thể có dấu câu chuẩn (`，。！？`) vào yêu cầu Groq Whisper để giảm 60–70% trường hợp xuất chuỗi dính liền không dấu.
+2. **Tầng 2 — Smart Lookback Split (`asr-normalizer.ts` & `gemini-asr-fallback.ts`, 0 tốn API):**
+   - Dùng cửa sổ mềm (`10–16` chữ, trần cứng `22` chữ) và quét ngược tìm điểm ngắt tốt nhất theo ưu tiên: dấu kết câu (`。！？；`) → dấu phẩy (`，、`) → khoảng nghỉ lớn nhất giữa 2 từ (`gapMs >= 100ms`) → trợ từ ngữ khí kết câu (`呢`, `吗`, `吧`, `啊`, `呀`, `嘛`, `啦`, `了`) + ranh giới đại từ mở câu mới (`我`, `你`, `他`, `那`, `这`).
+3. **Tầng 3 — AI Semantic Re-Segmentation + Character-to-Timestamp Alignment:**
+   - Lưu bảng ánh xạ `charIndex → { startMs, endMs }` từ word timestamps (hoặc nội suy theo ký tự từ cues sẵn có).
+   - Gửi chỉ văn bản thuần (~400–600 chữ/block, không kèm timestamp) cho Gemini để thêm dấu câu và tách đúng câu/lượt lời mà không thêm/bớt chữ gốc, sau đó khớp ngược ký tự để gán lại `startMs`/`endMs` chính xác từng millisecond (có fallback an toàn về Tầng 2 nếu lệch ký tự).
+   - Tích hợp ở 2 nơi: chạy tự động sau ASR và thêm nút **`Ngắt câu thông minh (AI)`** ngay trong Studio cho dự án cũ.

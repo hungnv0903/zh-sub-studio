@@ -1,6 +1,10 @@
 import { GoogleGenAI } from '@google/genai';
 import type { SubtitleCue } from '../subtitles/subtitle.types';
-import { msToSrtTimestamp } from './asr-normalizer';
+import {
+  msToSrtTimestamp,
+  normalizeWhisperWords,
+  type WhisperWord,
+} from './asr-normalizer';
 
 export const GEMINI_ASR_MODEL = 'gemini-transcribe-1';
 
@@ -29,15 +33,10 @@ export function sliceUtf8Bytes(
   return bytes.subarray(safeStart, safeEnd).toString('utf8');
 }
 
-const BREAK_PUNCT_REGEX = /[。！？；!?;\n]$/;
-const COMMA_BREAK_REGEX = /[，、,；;。！？!?]$/;
-const PAUSE_SPLIT_MS = 350;
-const MAX_CUE_CHARS = 16;
-const MAX_DURATION_MS = 4000;
-
 export function groupGeminiWordsIntoCues(
   fullText: string,
   words: GeminiWordInfo[],
+  language?: string,
 ): SubtitleCue[] {
   const cleanFull = fullText.trim();
   if (!cleanFull) return [];
@@ -55,65 +54,23 @@ export function groupGeminiWordsIntoCues(
     ];
   }
 
-  const cues: SubtitleCue[] = [];
-  let bufText = '';
-  let bufStartMs = 0;
-  let bufEndMs = 0;
-
-  const flush = () => {
-    const trimmed = bufText.replace(/\s+/g, ' ').trim();
-    if (!trimmed) {
-      bufText = '';
-      return;
-    }
-    const safeEnd = bufEndMs > bufStartMs ? bufEndMs : bufStartMs + 200;
-    cues.push({
-      id: cues.length + 1,
-      startTime: msToSrtTimestamp(bufStartMs),
-      endTime: msToSrtTimestamp(safeEnd),
-      startMs: bufStartMs,
-      endMs: safeEnd,
-      zh: trimmed,
-    });
-    bufText = '';
-  };
-
-  for (const word of words) {
+  const normalizedWords: WhisperWord[] = words.map((word) => {
     const startByte = word.start_index ?? 0;
     const endByte = word.end_index ?? startByte;
     const piece = sliceUtf8Bytes(fullText, startByte, endByte);
     const startMs = parseOffsetMs(word.start_offset);
     const endMs = Math.max(startMs, parseOffsetMs(word.end_offset));
+    return {
+      word: piece,
+      start: startMs / 1000,
+      end: endMs / 1000,
+    };
+  });
 
-    if (!piece.trim()) continue;
-
-    if (
-      bufText.length > 0 &&
-      (startMs - bufEndMs > PAUSE_SPLIT_MS ||
-        bufText.length + piece.length > MAX_CUE_CHARS ||
-        endMs - bufStartMs > MAX_DURATION_MS)
-    ) {
-      flush();
-    }
-
-    if (bufText.length === 0) {
-      bufStartMs = startMs;
-    }
-    bufText += piece;
-    bufEndMs = Math.max(bufEndMs, endMs);
-
-    const trimmedBuf = bufText.trim();
-    if (
-      BREAK_PUNCT_REGEX.test(trimmedBuf) ||
-      (COMMA_BREAK_REGEX.test(trimmedBuf) &&
-        (trimmedBuf.length >= 6 || bufEndMs - bufStartMs >= 1800))
-    ) {
-      flush();
-    }
-  }
-
-  flush();
-  return cues;
+  return normalizeWhisperWords(normalizedWords, {
+    pauseSplitMs: 350,
+    language,
+  });
 }
 
 export async function transcribeWithGeminiAudio(params: {
@@ -146,7 +103,9 @@ export async function transcribeWithGeminiAudio(params: {
           type: 'verbatim',
           timestamp_granularities: ['word'],
         },
-        language_codes: [params.languageCode ?? 'zh-CN'],
+        ...(params.languageCode
+          ? { language_codes: [params.languageCode] }
+          : {}),
       },
     },
   });
@@ -175,5 +134,5 @@ export async function transcribeWithGeminiAudio(params: {
     }
   }
 
-  return groupGeminiWordsIntoCues(text, words);
+  return groupGeminiWordsIntoCues(text, words, params.languageCode);
 }

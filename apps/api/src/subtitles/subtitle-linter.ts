@@ -68,7 +68,7 @@ export function lintSubtitles(
       }
     }
 
-    if (HANZI_REGEX.test(cue.vi)) {
+    if (!options.allowHanzi && HANZI_REGEX.test(cue.vi)) {
       issues.push({
         cueId: cue.id,
         code: 'UNTRANSLATED_HANZI',

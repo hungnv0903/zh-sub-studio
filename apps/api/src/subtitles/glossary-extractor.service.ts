@@ -135,22 +135,37 @@ export class GlossaryExtractorService {
       options.model?.trim() ||
       this.configService.get<string>('GEMINI_MODEL')?.trim() ||
       DEFAULT_GEMINI_MODEL;
+    const isEnUs = options.targetLanguage === 'en-US';
     const presetLabel = options.preset
-      ? TRANSLATION_PRESETS[options.preset].label
-      : 'Tổng hợp';
+      ? isEnUs
+        ? TRANSLATION_PRESETS[options.preset].enUsLabel
+        : TRANSLATION_PRESETS[options.preset].label
+      : isEnUs
+        ? 'General'
+        : 'Tổng hợp';
+
+    const systemInstruction = isEnUs
+      ? [
+          'You are an expert script analyst for Chinese -> American English (en-US) localization.',
+          `Genre: ${presetLabel}.`,
+          `Extract up to ${maxEntries} recurring character names, locations, titles, and domain terms.`,
+          'Suggest consistent, natural American English (or Pinyin/Wuxia standard) translations with no duplicates.',
+          'Return strictly a JSON array matching the schema.',
+        ].join('\n')
+      : [
+          'Bạn là chuyên gia phân tích kịch bản Trung -> Việt.',
+          `Thể loại: ${presetLabel}.`,
+          `Hãy trích xuất tối đa ${maxEntries} tên nhân vật, địa danh, danh xưng và thuật ngữ quan trọng xuất hiện nhiều nhất.`,
+          'Đề xuất bản dịch tiếng Việt/Hán Việt nhất quán, không trùng lặp.',
+          'Trả về đúng JSON array theo lược đồ đã quy định.',
+        ].join('\n');
 
     const client = this.clientFactory(this.resolveApiKey(options.apiKey));
     const response = await withExponentialBackoff(
       () =>
         client.interactions.create({
           model,
-          system_instruction: [
-            'Bạn là chuyên gia phân tích kịch bản Trung -> Việt.',
-            `Thể loại: ${presetLabel}.`,
-            `Hãy trích xuất tối đa ${maxEntries} tên nhân vật, địa danh, danh xưng và thuật ngữ quan trọng xuất hiện nhiều nhất.`,
-            'Đề xuất bản dịch tiếng Việt/Hán Việt nhất quán, không trùng lặp.',
-            'Trả về đúng JSON array theo lược đồ đã quy định.',
-          ].join('\n'),
+          system_instruction: systemInstruction,
           input: lines.join('\n'),
           store: false,
           response_format: {

@@ -15,7 +15,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { GlossaryEntryDto, PronounRuleDto } from '../../series/dto/series.dto';
-import type { TranslationPresetId } from '../../subtitles/subtitle.types';
+import type {
+  SourceLanguage,
+  TargetLanguage,
+  TranslationPresetId,
+} from '../../subtitles/subtitle.types';
 
 const PRESET_IDS: TranslationPresetId[] = [
   'xianxia_costume',
@@ -23,6 +27,9 @@ const PRESET_IDS: TranslationPresetId[] = [
   'douyin_entertainment',
   'documentary_tech',
 ];
+
+const SOURCE_LANGUAGES: SourceLanguage[] = ['zh', 'vi', 'en', 'auto'];
+const TARGET_LANGUAGES: TargetLanguage[] = ['vi', 'en-US', 'none'];
 
 export class UploadProjectDto {
   @IsOptional()
@@ -33,6 +40,14 @@ export class UploadProjectDto {
   @IsOptional()
   @IsIn(PRESET_IDS)
   preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsIn(SOURCE_LANGUAGES)
+  sourceLanguage?: SourceLanguage;
+
+  @IsOptional()
+  @IsIn(TARGET_LANGUAGES)
+  targetLanguage?: TargetLanguage;
 
   @IsOptional()
   @IsMongoId()
@@ -48,6 +63,14 @@ export class UpdateProjectMetaDto {
   @IsOptional()
   @IsIn(PRESET_IDS)
   preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsIn(SOURCE_LANGUAGES)
+  sourceLanguage?: SourceLanguage;
+
+  @IsOptional()
+  @IsIn(TARGET_LANGUAGES)
+  targetLanguage?: TargetLanguage;
 
   @IsOptional()
   @IsMongoId()
@@ -211,6 +234,12 @@ export class GenerateYoutubeMetadataDto {
   @IsIn(['curiosity', 'storytelling', 'educational', 'entertainment'])
   tone?: 'curiosity' | 'storytelling' | 'educational' | 'entertainment';
 
+  @IsOptional()
+  @IsString()
+  model?: string;
+}
+
+export class ResegmentProjectDto {
   @IsOptional()
   @IsString()
   model?: string;

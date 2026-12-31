@@ -115,12 +115,16 @@ export class TranslationProcessor extends WorkerHost {
     });
 
     const activeCuesToTranslate = project.cues.filter((c) => !c.disabled);
+    const sourceLanguage = project.sourceLanguage ?? 'zh';
+    const targetLanguage = project.targetLanguage ?? 'vi';
 
     try {
       let result;
       try {
         result = await this.translator.translateSubtitles(activeCuesToTranslate, {
           preset: effectivePreset,
+          sourceLanguage,
+          targetLanguage,
           glossary,
           pronounRules,
           model,
@@ -158,6 +162,8 @@ export class TranslationProcessor extends WorkerHost {
           activeCuesToTranslate,
           {
             preset: effectivePreset,
+            sourceLanguage,
+            targetLanguage,
             glossary,
             pronounRules,
             onChunkProgress: (completed, total) => {
@@ -181,7 +187,9 @@ export class TranslationProcessor extends WorkerHost {
         const translated = translatedById.get(cue.id);
         return translated ? { ...cue, vi: translated.vi } : cue;
       });
-      const lintIssues = lintSubtitles(mergedCues);
+      const lintIssues = lintSubtitles(mergedCues, {
+        allowHanzi: targetLanguage === 'none',
+      });
 
       await this.projectModel
         .findByIdAndUpdate(projectId, {

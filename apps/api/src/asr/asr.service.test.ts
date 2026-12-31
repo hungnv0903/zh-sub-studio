@@ -92,10 +92,52 @@ describe('AsrService', () => {
     expect(usedKeys).toEqual(['byok-groq-key']);
     expect(capturedReq?.model).toBe('whisper-large-v3-turbo');
     expect(capturedReq?.language).toBe('zh');
+    expect(capturedReq?.prompt).toContain('简体中文');
     expect(capturedReq?.response_format).toBe('verbose_json');
     expect(result.provider).toBe('groq');
     expect(result.cues).toHaveLength(2);
     expect(result.cues[0]?.zh).toBe('大家好，欢迎来到我的频道。');
+  });
+
+  it('supports Vietnamese, English, and auto-detect language options for Whisper ASR', async () => {
+    const capturedRequests: GroqTranscriptionRequest[] = [];
+    const mockClient: GroqTranscriptionClient = {
+      audio: {
+        transcriptions: {
+          create: vi.fn(async (req: GroqTranscriptionRequest) => {
+            capturedRequests.push(req);
+            return {
+              segments: [{ start: 0, end: 2, text: 'Hello everyone!' }],
+            };
+          }),
+        },
+      },
+    };
+
+    const service = new AsrService(
+      makeConfig({ GROQ_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    await service.transcribeAudio({
+      buffer: Buffer.from('mp3'),
+      filename: 'vn.mp3',
+      mimeType: 'audio/mpeg',
+      language: 'vi',
+      retryBaseDelayMs: 0,
+    });
+    await service.transcribeAudio({
+      buffer: Buffer.from('mp3'),
+      filename: 'auto.mp3',
+      mimeType: 'audio/mpeg',
+      language: 'auto',
+      retryBaseDelayMs: 0,
+    });
+
+    expect(capturedRequests[0]?.language).toBe('vi');
+    expect(capturedRequests[0]?.prompt).toMatch(/tiếng Việt/i);
+    expect(capturedRequests[1]?.language).toBeUndefined();
+    expect(capturedRequests[1]?.prompt).toBeUndefined();
   });
 
   it('rejects raw video uploads explicitly to enforce audio-only ASR constraint', async () => {

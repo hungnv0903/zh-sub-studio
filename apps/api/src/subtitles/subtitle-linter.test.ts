@@ -137,4 +137,19 @@ describe('subtitle-linter', () => {
 
     expect(lintSubtitles(cues)).toEqual([]);
   });
+
+  it('skips UNTRANSLATED_HANZI when allowHanzi is true (same-language Chinese auto-caption)', () => {
+    const cues = [
+      makeCue({
+        id: 1,
+        startMs: 1000,
+        endMs: 4000,
+        zh: '师尊，您回来了！',
+        vi: '师尊，您回来了！',
+      }),
+    ];
+
+    expect(lintSubtitles(cues, { allowHanzi: true })).toEqual([]);
+    expect(lintSubtitles(cues, { allowHanzi: false })).toHaveLength(1);
+  });
 });

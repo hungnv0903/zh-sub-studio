@@ -1,3 +1,34 @@
+export type SourceLanguage = 'zh' | 'vi' | 'en' | 'auto';
+export type TargetLanguage = 'vi' | 'en-US' | 'none';
+
+export const SOURCE_LANGUAGE_LABELS: Record<SourceLanguage, string> = {
+  zh: 'Tiếng Trung (ZH)',
+  vi: 'Tiếng Việt (VI)',
+  en: 'Tiếng Anh (EN)',
+  auto: 'Tự nhận diện (Auto)',
+};
+
+export const TARGET_LANGUAGE_LABELS: Record<TargetLanguage, string> = {
+  vi: 'Dịch sang Tiếng Việt (VI)',
+  'en-US': 'Dịch sang Tiếng Anh-Mỹ (en-US)',
+  none: 'Chỉ tạo phụ đề gốc (Không dịch)',
+};
+
+export function formatProjectLanguageBadge(
+  source?: SourceLanguage,
+  target?: TargetLanguage,
+): string {
+  const src = (source ?? 'zh').toUpperCase();
+  const tgt = target ?? 'vi';
+  if (tgt === 'none') {
+    return src === 'AUTO' ? 'AUTO-SUB' : `SUB ${src}`;
+  }
+  if (tgt === 'en-US') {
+    return `${src}→EN`;
+  }
+  return `${src}→VI`;
+}
+
 export type TranslationPresetId =
   | 'xianxia_costume'
   | 'modern_romance'
@@ -108,6 +139,8 @@ export interface ProjectSummary {
   originalFilename: string;
   sourceFormat: 'srt' | 'ass' | 'asr';
   encoding: string;
+  sourceLanguage?: SourceLanguage;
+  targetLanguage?: TargetLanguage;
   preset: TranslationPresetId;
   status: ProjectStatus;
   glossary: GlossaryEntry[];

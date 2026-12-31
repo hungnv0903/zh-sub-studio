@@ -2,7 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Groq, { toFile } from 'groq-sdk';
 import { withExponentialBackoff } from '../subtitles/retry';
-import type { SubtitleCue } from '../subtitles/subtitle.types';
+import type { SourceLanguage, SubtitleCue } from '../subtitles/subtitle.types';
 import {
   normalizeWhisperSegments,
   normalizeWhisperWords,
@@ -30,16 +30,30 @@ const ALLOWED_AUDIO_EXTENSIONS = new Set([
 
 const REJECTED_VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.avi', '.flv']);
 
+const WHISPER_PROMPTS_BY_LANGUAGE: Record<Exclude<SourceLanguage, 'auto'>, string> = {
+  zh: '以下是普通话对话字幕，请使用简体中文并正确添加标点符号，例如：你好，请问这是什么？太好了！',
+  vi: 'Đây là phụ đề hội thoại tiếng Việt chuẩn, có dấu câu đầy đủ như dấu phẩy, dấu chấm, dấu hỏi chấm và dấu chấm than.',
+  en: 'This is a natural English transcript with proper punctuation, capitalization, commas, periods, and question marks.',
+};
+
+const GEMINI_LANG_CODES: Record<Exclude<SourceLanguage, 'auto'>, string> = {
+  zh: 'zh-CN',
+  vi: 'vi-VN',
+  en: 'en-US',
+};
+
 export interface GroqTranscriptionRequest {
   file: Awaited<ReturnType<typeof toFile>>;
   model: string;
-  language: string;
+  language?: string;
+  prompt?: string;
   response_format: 'verbose_json';
   timestamp_granularities?: Array<'word' | 'segment'>;
 }
 
 export interface GroqTranscriptionResponse {
   text?: string;
+  language?: string;
   segments?: WhisperSegment[];
   words?: WhisperWord[];
 }
@@ -58,7 +72,7 @@ export interface TranscribeAudioInput {
   buffer: Buffer;
   filename: string;
   mimeType: string;
-  language?: string;
+  language?: SourceLanguage | string;
   model?: string;
   apiKey?: string;
   geminiApiKey?: string;
@@ -68,8 +82,39 @@ export interface TranscribeAudioInput {
 
 export interface TranscribeAudioResult {
   cues: SubtitleCue[];
+  words?: WhisperWord[];
+  detectedLanguage?: string;
   provider: 'groq' | 'gemini';
   model: string;
+}
+
+function resolveWhisperLanguageAndPrompt(rawLanguage?: string): {
+  language?: string;
+  prompt?: string;
+} {
+  const normalized = (rawLanguage ?? 'zh').trim().toLowerCase();
+  if (!normalized || normalized === 'auto') {
+    return {};
+  }
+  if (normalized === 'zh' || normalized === 'zh-cn') {
+    return { language: 'zh', prompt: WHISPER_PROMPTS_BY_LANGUAGE.zh };
+  }
+  if (normalized === 'vi' || normalized === 'vi-vn') {
+    return { language: 'vi', prompt: WHISPER_PROMPTS_BY_LANGUAGE.vi };
+  }
+  if (normalized === 'en' || normalized === 'en-us') {
+    return { language: 'en', prompt: WHISPER_PROMPTS_BY_LANGUAGE.en };
+  }
+  return { language: normalized };
+}
+
+function resolveGeminiLanguageCode(rawLanguage?: string): string | undefined {
+  const normalized = (rawLanguage ?? 'zh').trim().toLowerCase();
+  if (!normalized || normalized === 'auto') return undefined;
+  if (normalized === 'zh' || normalized === 'zh-cn') return GEMINI_LANG_CODES.zh;
+  if (normalized === 'vi' || normalized === 'vi-vn') return GEMINI_LANG_CODES.vi;
+  if (normalized === 'en' || normalized === 'en-us') return GEMINI_LANG_CODES.en;
+  return rawLanguage;
 }
 
 function createDefaultGroqClient(apiKey: string): GroqTranscriptionClient {
@@ -81,7 +126,8 @@ function createDefaultGroqClient(apiKey: string): GroqTranscriptionClient {
           const response = (await groq.audio.transcriptions.create({
             file: request.file,
             model: request.model,
-            language: request.language,
+            ...(request.language ? { language: request.language } : {}),
+            ...(request.prompt ? { prompt: request.prompt } : {}),
             response_format: request.response_format,
             ...(request.timestamp_granularities
               ? { timestamp_granularities: request.timestamp_granularities }
@@ -109,22 +155,6 @@ export class AsrService {
     @Optional() @Inject(GROQ_CLIENT_FACTORY) clientFactory?: GroqClientFactory,
   ) {
     this.clientFactory = clientFactory ?? createDefaultGroqClient;
-  }
-
-  private resolveGroqApiKey(byokApiKey?: string): string {
-    const trimmedByok = byokApiKey?.trim();
-    if (trimmedByok) {
-      return trimmedByok;
-    }
-
-    const envKey = this.configService.get<string>('GROQ_API_KEY')?.trim();
-    if (envKey) {
-      return envKey;
-    }
-
-    throw new Error(
-      'Missing Groq API key for ASR. Provide x-groq-api-key or set GROQ_API_KEY.',
-    );
   }
 
   private validateAudioOnly(input: TranscribeAudioInput): void {
@@ -174,12 +204,15 @@ export class AsrService {
           type: input.mimeType || 'audio/mpeg',
         });
 
+        const { language, prompt } = resolveWhisperLanguageAndPrompt(input.language);
+
         const response = await withExponentialBackoff(
           () =>
             client.audio.transcriptions.create({
               file: uploadableFile,
               model,
-              language: input.language ?? 'zh',
+              ...(language ? { language } : {}),
+              ...(prompt ? { prompt } : {}),
               response_format: 'verbose_json',
               timestamp_granularities: ['word', 'segment'],
             }),
@@ -189,15 +222,20 @@ export class AsrService {
           },
         );
 
-        const cues =
-          Array.isArray(response.words) && response.words.length > 0
-            ? normalizeWhisperWords(response.words)
-            : normalizeWhisperSegments(response.segments ?? []);
+        const effectiveLang = language ?? response.language;
+        const hasWords = Array.isArray(response.words) && response.words.length > 0;
+        const cues = hasWords
+          ? normalizeWhisperWords(response.words!, { language: effectiveLang })
+          : normalizeWhisperSegments(response.segments ?? [], {
+              language: effectiveLang,
+            });
         if (cues.length === 0 && response.text?.trim()) {
           return {
-            cues: normalizeWhisperSegments([
-              { start: 0, end: 5, text: response.text.trim() },
-            ]),
+            cues: normalizeWhisperSegments(
+              [{ start: 0, end: 5, text: response.text.trim() }],
+              { language: effectiveLang },
+            ),
+            detectedLanguage: response.language,
             provider: 'groq',
             model,
           };
@@ -205,6 +243,8 @@ export class AsrService {
 
         return {
           cues,
+          ...(hasWords ? { words: response.words } : {}),
+          detectedLanguage: response.language,
           provider: 'groq',
           model,
         };
@@ -220,7 +260,7 @@ export class AsrService {
         apiKey: geminiKey,
         buffer: input.buffer,
         mimeType: input.mimeType || 'audio/mpeg',
-        languageCode: input.language === 'zh' ? 'zh-CN' : input.language,
+        languageCode: resolveGeminiLanguageCode(input.language),
       });
       return {
         cues,
