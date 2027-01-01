@@ -1,12 +1,13 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  buildGeminiModelChain,
+  callGeminiWithModelFallback,
   createDefaultGenAiClient,
   DEFAULT_GEMINI_MODEL,
   GENAI_CLIENT_FACTORY,
   type GenAiClientFactory,
 } from './gemini-translator.service';
-import { withExponentialBackoff } from './retry';
 import type {
   GlossaryEntry,
   PronounRule,
@@ -99,6 +100,7 @@ function parseRewriteOptions(rawText: string | null | undefined): RewriteOption[
 
 @Injectable()
 export class InlineRewriteService {
+  private readonly logger = new Logger(InlineRewriteService.name);
   private readonly clientFactory: GenAiClientFactory;
 
   constructor(
@@ -183,22 +185,25 @@ export class InlineRewriteService {
     };
 
     const client = this.clientFactory(apiKey);
-    const response = await withExponentialBackoff(
-      () =>
-        client.interactions.create({
-          model,
-          system_instruction: systemInstruction,
-          input: JSON.stringify(payload),
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: REWRITE_OUTPUT_SCHEMA,
-          },
-        }),
+    const { response } = await callGeminiWithModelFallback(
+      client,
+      (candidateModel) => ({
+        model: candidateModel,
+        system_instruction: systemInstruction,
+        input: JSON.stringify(payload),
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: REWRITE_OUTPUT_SCHEMA,
+        },
+      }),
       {
+        modelChain: buildGeminiModelChain(model),
         maxRetries: request.maxRetries ?? 2,
         baseDelayMs: request.retryBaseDelayMs ?? 10_000,
+        timeoutMs: 30_000,
+        logger: this.logger,
       },
     );
 

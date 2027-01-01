@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   buildTranslationChunks,
@@ -8,7 +8,10 @@ import {
   getContextSlice,
   mergeChunkTranslations,
 } from './chunk-planner';
-import { withExponentialBackoff } from './retry';
+import {
+  isFallbackEligibleGenAiError,
+  withExponentialBackoff,
+} from './retry';
 import type {
   GlossaryEntry,
   PronounRule,
@@ -25,7 +28,79 @@ import type {
 import { TRANSLATION_PRESETS } from './translation-presets';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+export const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+] as const;
 export const GENAI_CLIENT_FACTORY = Symbol('GENAI_CLIENT_FACTORY');
+
+export function buildGeminiModelChain(primaryModel: string): string[] {
+  const seen = new Set<string>();
+  const chain: string[] = [];
+  for (const candidate of [primaryModel, ...GEMINI_FALLBACK_MODELS]) {
+    const trimmed = candidate.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      chain.push(trimmed);
+    }
+  }
+  return chain;
+}
+
+export async function callGeminiWithModelFallback(
+  client: GenAiInteractionsClient,
+  buildRequest: (model: string) => GenAiInteractionRequest,
+  options: {
+    modelChain: string[];
+    startIndex?: number;
+    maxRetries: number;
+    baseDelayMs: number;
+    timeoutMs?: number;
+    logger?: Logger;
+  },
+): Promise<{
+  response: GenAiInteractionResponse;
+  modelUsed: string;
+  modelIndex: number;
+}> {
+  const start = Math.max(0, options.startIndex ?? 0);
+  const timeoutMs = options.timeoutMs ?? 45_000;
+  let lastError: unknown;
+
+  for (let idx = start; idx < options.modelChain.length; idx++) {
+    const candidateModel = options.modelChain[idx]!;
+    try {
+      const response = await withExponentialBackoff(
+        () =>
+          client.interactions.create(buildRequest(candidateModel), {
+            retries: { strategy: 'none' },
+            timeout_ms: timeoutMs,
+          }),
+        {
+          maxRetries: options.maxRetries,
+          baseDelayMs: options.baseDelayMs,
+        },
+      );
+      return { response, modelUsed: candidateModel, modelIndex: idx };
+    } catch (error: unknown) {
+      lastError = error;
+      const hasNext = idx + 1 < options.modelChain.length;
+      if (!hasNext || !isFallbackEligibleGenAiError(error)) {
+        throw error;
+      }
+      const nextModel = options.modelChain[idx + 1]!;
+      const reason =
+        error instanceof Error ? error.message.slice(0, 140) : 'provider error';
+      options.logger?.warn(
+        `Gemini model "${candidateModel}" failed (${reason}); switching to fallback "${nextModel}".`,
+      );
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('All Gemini models failed.');
+}
 
 export interface GenAiJsonResponseFormat {
   type: 'text';
@@ -64,23 +139,32 @@ export interface GenAiInteractionsClient {
 
 export type GenAiClientFactory = (apiKey: string) => GenAiInteractionsClient;
 
-const TRANSLATION_OUTPUT_SCHEMA: Record<string, unknown> = {
-  type: 'array',
-  items: {
-    type: 'object',
-    properties: {
-      id: {
-        type: 'integer',
-        description: 'Exact cue id copied verbatim from input.',
+function buildTranslationOutputSchema(
+  targetLanguage: TargetLanguage = 'vi',
+): Record<string, unknown> {
+  const viDescription =
+    targetLanguage === 'en-US'
+      ? 'Natural American English (en-US) subtitle translation with no Hanzi remaining.'
+      : 'Natural Vietnamese subtitle translation with no Hanzi remaining.';
+
+  return {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'integer',
+          description: 'Exact cue id copied verbatim from input.',
+        },
+        vi: {
+          type: 'string',
+          description: viDescription,
+        },
       },
-      vi: {
-        type: 'string',
-        description: 'Natural Vietnamese subtitle translation with no Hanzi remaining.',
-      },
+      required: ['id', 'vi'],
     },
-    required: ['id', 'vi'],
-  },
-};
+  };
+}
 
 export function createDefaultGenAiClient(apiKey: string): GenAiInteractionsClient {
   const sdkClient = new GoogleGenAI({ apiKey });
@@ -227,12 +311,21 @@ function buildChunkPrompt(
   return sections.join('\n\n');
 }
 
+function stripJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  if (fenced && fenced[1]) {
+    return fenced[1].trim();
+  }
+  return trimmed;
+}
+
 function parseTranslatedArray(rawText: string | null | undefined): TranslatedOutputItem[] {
   if (!rawText || rawText.trim().length === 0) {
     throw new Error('Gemini returned an empty translation response.');
   }
 
-  const parsed: unknown = JSON.parse(rawText);
+  const parsed: unknown = JSON.parse(stripJsonCodeFence(rawText));
   if (!Array.isArray(parsed)) {
     throw new Error('Gemini translation response is not a JSON array.');
   }
@@ -243,8 +336,14 @@ function parseTranslatedArray(rawText: string | null | undefined): TranslatedOut
       continue;
     }
     const record = entry as Record<string, unknown>;
-    if (typeof record.id === 'number' && typeof record.vi === 'string') {
-      items.push({ id: record.id, vi: record.vi });
+    const numericId =
+      typeof record.id === 'number'
+        ? record.id
+        : typeof record.id === 'string' && /^\d+$/.test(record.id.trim())
+          ? Number(record.id.trim())
+          : NaN;
+    if (Number.isInteger(numericId) && typeof record.vi === 'string') {
+      items.push({ id: numericId, vi: record.vi });
     }
   }
 
@@ -260,6 +359,7 @@ function sleep(ms: number): Promise<void> {
 
 @Injectable()
 export class GeminiTranslatorService {
+  private readonly logger = new Logger(GeminiTranslatorService.name);
   private readonly clientFactory: GenAiClientFactory;
 
   constructor(
@@ -338,13 +438,18 @@ export class GeminiTranslatorService {
     const maxMissingRetries = options.maxMissingRetries ?? 2;
     const retryBaseDelayMs = options.retryBaseDelayMs ?? 15_000;
 
+    const targetLanguage = options.targetLanguage ?? 'vi';
     const systemInstruction = buildSystemInstruction(
       options.preset,
       options.glossary,
       options.pronounRules,
       options.sourceLanguage ?? 'zh',
-      options.targetLanguage ?? 'vi',
+      targetLanguage,
     );
+    const outputSchema = buildTranslationOutputSchema(targetLanguage);
+    const modelChain = buildGeminiModelChain(model);
+    let activeModelIndex = 0;
+    let lastUsedModel = model;
 
     const chunks = buildTranslationChunks(cues, chunkSize);
     const translatedMap = new Map<number, string>();
@@ -366,23 +471,32 @@ export class GeminiTranslatorService {
       let pendingItems = chunk.items;
       for (let missingAttempt = 0; missingAttempt <= maxMissingRetries; missingAttempt++) {
         const prompt = buildChunkPrompt(pendingItems, context);
-        const response = await withExponentialBackoff(
-          () =>
-            client.interactions.create({
-              model,
-              system_instruction: systemInstruction,
-              input: prompt,
-              store: false,
-              response_format: {
-                type: 'text',
-                mime_type: 'application/json',
-                schema: TRANSLATION_OUTPUT_SCHEMA,
-              },
-            }),
-          { maxRetries, baseDelayMs: retryBaseDelayMs },
+        const callResult = await callGeminiWithModelFallback(
+          client,
+          (candidateModel) => ({
+            model: candidateModel,
+            system_instruction: systemInstruction,
+            input: prompt,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: outputSchema,
+            },
+          }),
+          {
+            modelChain,
+            startIndex: activeModelIndex,
+            maxRetries,
+            baseDelayMs: retryBaseDelayMs,
+            timeoutMs: 45_000,
+            logger: this.logger,
+          },
         );
+        activeModelIndex = callResult.modelIndex;
+        lastUsedModel = callResult.modelUsed;
 
-        const outputs = parseTranslatedArray(response.output_text);
+        const outputs = parseTranslatedArray(callResult.response.output_text);
         const merged = mergeChunkTranslations(pendingItems, outputs);
 
         for (const [id, vi] of merged.translated.entries()) {
@@ -402,6 +516,11 @@ export class GeminiTranslatorService {
         allMissingIds.push(...pendingItems.map((item) => item.id));
       }
 
+      await options.onChunkTranslated?.({
+        completedChunks: chunkIdx + 1,
+        totalChunks: chunks.length,
+        translatedMap,
+      });
       options.onChunkProgress?.(chunkIdx + 1, chunks.length);
     }
 
@@ -427,7 +546,7 @@ export class GeminiTranslatorService {
       cues: mergedCues,
       missingIds: allMissingIds,
       chunkCount: chunks.length,
-      model,
+      model: lastUsedModel,
     };
   }
 }

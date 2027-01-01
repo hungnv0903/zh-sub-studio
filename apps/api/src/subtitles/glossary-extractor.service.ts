@@ -1,12 +1,13 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  buildGeminiModelChain,
+  callGeminiWithModelFallback,
   createDefaultGenAiClient,
   DEFAULT_GEMINI_MODEL,
   GENAI_CLIENT_FACTORY,
   type GenAiClientFactory,
 } from './gemini-translator.service';
-import { withExponentialBackoff } from './retry';
 import type {
   GlossaryEntry,
   GlossaryExtractionOptions,
@@ -93,6 +94,7 @@ function parseGlossaryEntries(rawText: string | null | undefined): GlossaryEntry
 
 @Injectable()
 export class GlossaryExtractorService {
+  private readonly logger = new Logger(GlossaryExtractorService.name);
   private readonly clientFactory: GenAiClientFactory;
 
   constructor(
@@ -161,22 +163,25 @@ export class GlossaryExtractorService {
         ].join('\n');
 
     const client = this.clientFactory(this.resolveApiKey(options.apiKey));
-    const response = await withExponentialBackoff(
-      () =>
-        client.interactions.create({
-          model,
-          system_instruction: systemInstruction,
-          input: lines.join('\n'),
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: GLOSSARY_OUTPUT_SCHEMA,
-          },
-        }),
+    const { response } = await callGeminiWithModelFallback(
+      client,
+      (candidateModel) => ({
+        model: candidateModel,
+        system_instruction: systemInstruction,
+        input: lines.join('\n'),
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: GLOSSARY_OUTPUT_SCHEMA,
+        },
+      }),
       {
+        modelChain: buildGeminiModelChain(model),
         maxRetries: options.maxRetries ?? 3,
         baseDelayMs: options.retryBaseDelayMs ?? 15_000,
+        timeoutMs: 45_000,
+        logger: this.logger,
       },
     );
 

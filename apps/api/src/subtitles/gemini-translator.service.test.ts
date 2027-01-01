@@ -222,6 +222,119 @@ describe('GeminiTranslatorService', () => {
     expect(capturedInstruction).toMatch(/American English|en-US/i);
     expect(result.cues[0]?.vi).toBe('Master has arrived!');
   });
+
+  it('sets American English description in JSON schema when targetLanguage is en-US', async () => {
+    let capturedSchema: Record<string, unknown> | undefined;
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req: GenAiInteractionRequest) => {
+          capturedSchema = req.response_format.schema;
+          return {
+            output_text: JSON.stringify([{ id: 1, vi: 'New year, new beginnings!' }]),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    await service.translateSubtitles(makeCues(1), {
+      preset: 'douyin_entertainment',
+      sourceLanguage: 'zh',
+      targetLanguage: 'en-US',
+      rateLimitMs: 0,
+      retryBaseDelayMs: 0,
+    });
+
+    const schemaJson = JSON.stringify(capturedSchema);
+    expect(schemaJson).toMatch(/American English|en-US/i);
+    expect(schemaJson).not.toMatch(/Vietnamese/i);
+  });
+
+  it('falls back immediately to gemini-3.5-flash-lite / gemini-3.1-flash-lite on daily 429 quota exhaustion and stays on the healthy model', async () => {
+    const calledModels: string[] = [];
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req: GenAiInteractionRequest) => {
+          calledModels.push(req.model);
+          if (req.model === 'gemini-helium') {
+            const err = new Error(
+              '429 Rate limit exceeded for model gemini-helium (limit: 20 requests per day on Free Tier). Please retry in 17h27m52s.',
+            ) as Error & { status?: number };
+            err.status = 429;
+            throw err;
+          }
+          const lines = JSON.parse(extractLinesJson(req.input)) as Array<{
+            id: number;
+            zh: string;
+          }>;
+          return {
+            output_text: JSON.stringify(
+              lines.map((l) => ({ id: l.id, vi: `EN_${l.id}` })),
+            ),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key', GEMINI_MODEL: 'gemini-helium' }),
+      () => mockClient,
+    );
+
+    const chunkSnapshots: number[] = [];
+    const result = await service.translateSubtitles(makeCues(45), {
+      preset: 'douyin_entertainment',
+      sourceLanguage: 'zh',
+      targetLanguage: 'en-US',
+      chunkSize: 40,
+      rateLimitMs: 0,
+      retryBaseDelayMs: 5000, // Should NOT sleep because daily 429 fails fast!
+      maxRetries: 3,
+      onChunkTranslated: ({ completedChunks }) => {
+        chunkSnapshots.push(completedChunks);
+      },
+    });
+
+    // Chunk 1 hits gemini-helium (429 daily -> instant fail-fast, NO retries), falls back to gemini-3.5-flash-lite.
+    // Chunk 2 goes directly to gemini-3.5-flash-lite without hitting gemini-helium again!
+    expect(calledModels).toEqual([
+      'gemini-helium',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+    ]);
+    expect(result.model).toBe('gemini-3.5-flash-lite');
+    expect(result.cues[0]?.vi).toBe('EN_1');
+    expect(result.cues[44]?.vi).toBe('EN_45');
+    expect(chunkSnapshots).toEqual([1, 2]);
+  });
+
+  it('parses fenced JSON responses and numeric string IDs cleanly', async () => {
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async () => ({
+          output_text: '```json\n[{"id":"1","vi":"Ice fishing time!"}]\n```',
+        })),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    const result = await service.translateSubtitles(makeCues(1), {
+      preset: 'douyin_entertainment',
+      targetLanguage: 'en-US',
+      rateLimitMs: 0,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(result.cues[0]?.vi).toBe('Ice fishing time!');
+  });
 });
 
 function extractLinesJson(input: string): string {

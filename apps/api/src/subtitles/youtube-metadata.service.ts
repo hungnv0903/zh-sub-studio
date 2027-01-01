@@ -1,12 +1,13 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  buildGeminiModelChain,
+  callGeminiWithModelFallback,
   createDefaultGenAiClient,
   DEFAULT_GEMINI_MODEL,
   GENAI_CLIENT_FACTORY,
   type GenAiClientFactory,
 } from './gemini-translator.service';
-import { withExponentialBackoff } from './retry';
 import type {
   SourceLanguage,
   SubtitleCue,
@@ -173,6 +174,7 @@ function parseYoutubeMetadataResponse(
 
 @Injectable()
 export class YoutubeMetadataService {
+  private readonly logger = new Logger(YoutubeMetadataService.name);
   private readonly clientFactory: GenAiClientFactory;
 
   constructor(
@@ -260,28 +262,31 @@ export class YoutubeMetadataService {
         ].join('\n');
 
     const client = this.clientFactory(this.resolveApiKey(options.apiKey));
-    const response = await withExponentialBackoff(
-      () =>
-        client.interactions.create({
-          model,
-          system_instruction: systemInstruction,
-          input: [
-            options.projectTitle ? `Tên dự án hiện tại: ${options.projectTitle}` : '',
-            'Kịch bản video:',
-            joinedScript,
-          ]
-            .filter(Boolean)
-            .join('\n'),
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: YOUTUBE_METADATA_SCHEMA,
-          },
-        }),
+    const { response } = await callGeminiWithModelFallback(
+      client,
+      (candidateModel) => ({
+        model: candidateModel,
+        system_instruction: systemInstruction,
+        input: [
+          options.projectTitle ? `Tên dự án hiện tại: ${options.projectTitle}` : '',
+          'Kịch bản video:',
+          joinedScript,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: YOUTUBE_METADATA_SCHEMA,
+        },
+      }),
       {
+        modelChain: buildGeminiModelChain(model),
         maxRetries: options.maxRetries ?? 2,
         baseDelayMs: options.retryBaseDelayMs ?? 3_000,
+        timeoutMs: 35_000,
+        logger: this.logger,
       },
     );
 

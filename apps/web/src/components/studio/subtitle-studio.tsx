@@ -1526,6 +1526,33 @@ export function SubtitleStudio() {
         </div>
       ) : null}
 
+      {/* Persistent error banner when the current project's last AI translation failed */}
+      {!isHomeView &&
+      !isTranslating &&
+      !startingTranslation &&
+      activeProject?.status === 'failed' &&
+      activeProject.errorMessage ? (
+        <div className="shrink-0 max-w-[1680px] w-full mx-auto px-2.5 pt-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-coral/50 bg-coral-container/40 px-3 py-1.5 text-xs text-on-coral-container">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <AlertTriangle className="h-3.5 w-3.5 text-coral shrink-0" />
+              <span className="truncate" title={activeProject.errorMessage}>
+                <strong>Lỗi dịch AI:</strong> {activeProject.errorMessage}
+              </span>
+            </div>
+            {(activeProject.targetLanguage ?? 'vi') !== 'none' ? (
+              <button
+                type="button"
+                onClick={() => void handleStartTranslation()}
+                className="shrink-0 rounded-full bg-coral px-3 py-1 text-[11px] font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                Thử dịch lại
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {/* Floating auto-dismiss toast notifications (top-center) */}
       {(apiError || notice) ? (
         <div

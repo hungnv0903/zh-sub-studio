@@ -51,7 +51,7 @@ function mergePronounRules(
   return Array.from(map.values());
 }
 
-@Processor(TRANSLATION_QUEUE_NAME, { concurrency: 1 })
+@Processor(TRANSLATION_QUEUE_NAME, { concurrency: 1, lockDuration: 120_000 })
 export class TranslationProcessor extends WorkerHost {
   private readonly logger = new Logger(TranslationProcessor.name);
 
@@ -117,6 +117,7 @@ export class TranslationProcessor extends WorkerHost {
     const activeCuesToTranslate = project.cues.filter((c) => !c.disabled);
     const sourceLanguage = project.sourceLanguage ?? 'zh';
     const targetLanguage = project.targetLanguage ?? 'vi';
+    let latestCompletedChunks = 0;
 
     try {
       let result;
@@ -129,6 +130,23 @@ export class TranslationProcessor extends WorkerHost {
           pronounRules,
           model,
           apiKey: byokApiKey,
+          onChunkTranslated: async ({ completedChunks, totalChunks, translatedMap }) => {
+            latestCompletedChunks = completedChunks;
+            const partialCues = project.cues.map((cue) => {
+              if (cue.disabled) return cue;
+              const translatedVi = translatedMap.get(cue.id);
+              return translatedVi !== undefined ? { ...cue, vi: translatedVi } : cue;
+            });
+            await this.projectModel
+              .findByIdAndUpdate(projectId, {
+                $set: {
+                  cues: partialCues,
+                  completedChunks,
+                  totalChunks,
+                },
+              })
+              .exec();
+          },
           onChunkProgress: (completed, total) => {
             const percent = total > 0 ? Math.round((completed / total) * 100) : 100;
             this.eventsService.emit({
@@ -139,14 +157,6 @@ export class TranslationProcessor extends WorkerHost {
               totalChunks: total,
               percent,
             });
-            void this.projectModel
-              .findByIdAndUpdate(projectId, {
-                $set: {
-                  completedChunks: completed,
-                  totalChunks: total,
-                },
-              })
-              .exec();
           },
         });
       } catch (primaryError: unknown) {
@@ -223,6 +233,7 @@ export class TranslationProcessor extends WorkerHost {
         .findByIdAndUpdate(projectId, {
           $set: {
             status: 'failed',
+            completedChunks: latestCompletedChunks,
             errorMessage: message,
           },
         })
@@ -232,9 +243,12 @@ export class TranslationProcessor extends WorkerHost {
         projectId,
         jobId,
         status: 'failed',
-        completedChunks: 0,
+        completedChunks: latestCompletedChunks,
         totalChunks: project.totalChunks,
-        percent: 0,
+        percent:
+          project.totalChunks > 0
+            ? Math.round((latestCompletedChunks / project.totalChunks) * 100)
+            : 0,
         errorMessage: message,
       });
 

@@ -603,6 +603,14 @@ export function ProjectLibraryPanel({
                             </span>
                           ) : null}
                         </div>
+                        {project.status === 'failed' && project.errorMessage ? (
+                          <p
+                            title={project.errorMessage}
+                            className="mt-1 truncate text-[10px] text-coral/90"
+                          >
+                            {project.errorMessage}
+                          </p>
+                        ) : null}
                       </button>
                     )}
                   </div>

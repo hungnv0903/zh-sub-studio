@@ -102,6 +102,11 @@ export interface TranslationOptions {
   maxMissingRetries?: number;
   retryBaseDelayMs?: number;
   onChunkProgress?: (completed: number, total: number) => void;
+  onChunkTranslated?: (partial: {
+    completedChunks: number;
+    totalChunks: number;
+    translatedMap: Map<number, string>;
+  }) => void | Promise<void>;
 }
 
 export interface TranslationResult {
