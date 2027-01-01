@@ -172,6 +172,9 @@ const SPLIT_RATIO_KEY = 'busub:split-left-ratio:v1';
 const DEFAULT_LEFT_PCT = 40;
 const MIN_LEFT_PCT = 26;
 const MAX_LEFT_PCT = 54;
+const DEFAULT_MOBILE_VIDEO_DVH = 42;
+const MIN_MOBILE_VIDEO_DVH = 26;
+const MAX_MOBILE_VIDEO_DVH = 62;
 
 type LeftPanelTab = 'script' | 'glossary';
 type InspectorTab = 'preset' | 'blur' | 'style' | 'effects' | 'voice';
@@ -320,11 +323,13 @@ export function StudioNleWorkspace({
   const cueListRef = useRef<HTMLDivElement | null>(null);
   const workspaceRowRef = useRef<HTMLDivElement | null>(null);
   const splitDragRef = useRef<{ startX: number; startPct: number } | null>(null);
+  const mobileSplitDragRef = useRef<{ startY: number; startDvh: number } | null>(null);
 
   const [leftTab, setLeftTab] = useState<LeftPanelTab>('script');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('preset');
   const [mobileTab, setMobileTab] = useState<MobileStudioTab>('script');
-  const [mobileTimelineOpen, setMobileTimelineOpen] = useState(true);
+  const [mobileTimelineOpen, setMobileTimelineOpen] = useState(false);
+  const [mobileVideoDvh, setMobileVideoDvh] = useState(DEFAULT_MOBILE_VIDEO_DVH);
 
   const handleSelectMobileTab = (tab: MobileStudioTab) => {
     setMobileTab(tab);
@@ -1129,32 +1134,49 @@ export function StudioNleWorkspace({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [theaterMode, handleStudioUndo, handleStudioRedo, clearSegmentPlay]);
 
-  // Split-pane divider pointer handlers
+  // Split-pane divider pointer handlers (Desktop horizontal + Mobile vertical video resize)
   useEffect(() => {
     const handleMove = (e: PointerEvent) => {
       const drag = splitDragRef.current;
-      const row = workspaceRowRef.current;
-      if (!drag || !row) return;
-      const rect = row.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const deltaPct = ((e.clientX - drag.startX) / rect.width) * 100;
-      const nextPct = Math.min(
-        MAX_LEFT_PCT,
-        Math.max(MIN_LEFT_PCT, drag.startPct + deltaPct),
-      );
-      setLeftPct(Math.round(nextPct * 10) / 10);
+      if (drag) {
+        const row = workspaceRowRef.current;
+        if (!row) return;
+        const rect = row.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const deltaPct = ((e.clientX - drag.startX) / rect.width) * 100;
+        const nextPct = Math.min(
+          MAX_LEFT_PCT,
+          Math.max(MIN_LEFT_PCT, drag.startPct + deltaPct),
+        );
+        setLeftPct(Math.round(nextPct * 10) / 10);
+        return;
+      }
+
+      const mobileDrag = mobileSplitDragRef.current;
+      if (mobileDrag) {
+        const vh = window.innerHeight || 800;
+        const deltaDvh = ((e.clientY - mobileDrag.startY) / vh) * 100;
+        const nextDvh = Math.min(
+          MAX_MOBILE_VIDEO_DVH,
+          Math.max(MIN_MOBILE_VIDEO_DVH, mobileDrag.startDvh + deltaDvh),
+        );
+        setMobileVideoDvh(Math.round(nextDvh * 10) / 10);
+      }
     };
     const handleUp = () => {
-      if (!splitDragRef.current) return;
+      if (!splitDragRef.current && !mobileSplitDragRef.current) return;
       splitDragRef.current = null;
+      mobileSplitDragRef.current = null;
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
     return () => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
     };
   }, []);
 
@@ -1638,7 +1660,7 @@ export function StudioNleWorkspace({
         <section
           style={{ ['--left-pct' as string]: `${leftPct}%` }}
           className={`${
-            showLeftOnMobile ? 'flex flex-1 order-2 lg:order-none' : 'hidden'
+            showLeftOnMobile ? 'flex flex-1 order-3 lg:order-none' : 'hidden'
           } lg:flex lg:flex-none lg:w-[var(--left-pct)] lg:shrink-0 min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2 lg:p-2.5 flex-col gap-2`}
         >
           {/* Top Switcher & AI Controls */}
@@ -2258,10 +2280,15 @@ export function StudioNleWorkspace({
 
         {/* CENTER COLUMN (Video Stage + Theater Preview Mode) */}
         <main
+          style={
+            theaterMode
+              ? undefined
+              : { ['--mobile-video-h' as string]: `${mobileVideoDvh}dvh` }
+          }
           className={
             theaterMode
               ? 'fixed inset-0 z-50 bg-black/95 backdrop-blur-sm p-3 sm:p-6 pb-safe flex flex-col justify-between gap-2.5 sm:gap-3'
-              : 'order-1 lg:order-none h-[28dvh] min-h-[188px] max-h-[268px] shrink-0 lg:h-auto lg:min-h-0 lg:max-h-none lg:flex-1 min-w-0 lg:min-w-[260px] overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-1.5 sm:p-2 lg:p-2.5 flex flex-col justify-between gap-1.5 lg:gap-2'
+              : 'order-1 lg:order-none h-[var(--mobile-video-h)] min-h-[210px] max-h-[65dvh] shrink-0 lg:h-auto lg:min-h-0 lg:max-h-none lg:flex-1 min-w-0 lg:min-w-[260px] overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-1.5 lg:p-2.5 flex flex-col justify-between gap-1 lg:gap-2'
           }
         >
           {/* Top Stage Bar */}
@@ -2353,7 +2380,7 @@ export function StudioNleWorkspace({
           </div>
 
           {/* Video Frame Stage */}
-          <div className="flex-1 min-h-0 overflow-hidden rounded-xl bg-surface-lowest border border-outline-variant/60 p-1 lg:p-2 flex flex-col items-center justify-center gap-1 lg:gap-1.5">
+          <div className="flex-1 min-h-0 overflow-hidden rounded-xl bg-surface-lowest border border-outline-variant/60 p-0.5 lg:p-2 flex flex-col items-center justify-center gap-1 lg:gap-1.5">
             <input
               ref={videoInputRef}
               type="file"
@@ -2775,10 +2802,32 @@ export function StudioNleWorkspace({
           </div>
         </main>
 
+        {/* MOBILE VERTICAL RESIZE HANDLE (drag up/down to resize video stage; double-tap to reset) */}
+        {!theaterMode ? (
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Kéo lên xuống để phóng to hoặc thu nhỏ khung video"
+            title="Kéo lên xuống để chỉnh kích thước khung video (chạm đúp đặt lại mặc định)"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              mobileSplitDragRef.current = {
+                startY: e.clientY,
+                startDvh: mobileVideoDvh,
+              };
+              document.body.style.userSelect = 'none';
+            }}
+            onDoubleClick={() => setMobileVideoDvh(DEFAULT_MOBILE_VIDEO_DVH)}
+            className="order-2 lg:hidden h-3 -my-1 shrink-0 flex items-center justify-center touch-none cursor-row-resize select-none group"
+          >
+            <div className="h-1 w-12 rounded-full bg-outline-variant/85 group-active:bg-primary group-active:w-16 transition-all" />
+          </div>
+        ) : null}
+
         {/* RIGHT COLUMN (Inspector) */}
         <aside
           className={`${
-            !showLeftOnMobile ? 'flex flex-1 order-2 lg:order-none' : 'hidden'
+            !showLeftOnMobile ? 'flex flex-1 order-3 lg:order-none' : 'hidden'
           } lg:flex lg:flex-none lg:w-[290px] xl:w-[310px] shrink-0 lg:ml-2.5 min-h-0 overflow-hidden rounded-xl bg-surface-low border border-outline-variant/60 p-2 lg:p-2.5 flex-col gap-2`}
         >
           {/* 5-Tab Header (Desktop only; mobile switches directly via sticky bottom CapCut bar) */}
