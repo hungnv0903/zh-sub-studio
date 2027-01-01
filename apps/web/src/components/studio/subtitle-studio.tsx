@@ -37,7 +37,10 @@ import {
   apiClient,
   setUnauthorizedHandler,
 } from '@/lib/api-client';
-import { extractCompressedAudio } from '@/lib/audio-extractor';
+import {
+  extractCompressedAudio,
+  extractCompressedAudioRange,
+} from '@/lib/audio-extractor';
 import {
   clearAuthSession,
   readAuthSession,
@@ -599,6 +602,44 @@ export function SubtitleStudio() {
         window.clearInterval(progressTimer);
       }
 
+      // Layer 3: Automatic Intro Gap Rescue when Whisper skips opening narration/voiceover (>= 4s gap)
+      let introRescuedCount = 0;
+      const firstCueStartMs = created.cues[0]?.startMs ?? 0;
+      if (created.cues.length > 0 && firstCueStartMs >= 4_000) {
+        const introEndSec = Math.min(90, Math.max(5, firstCueStartMs / 1000 + 0.4));
+        setAsrProgress(86);
+        setAsrStage(
+          `Phát hiện đoạn mở đầu (00:00–${Math.round(introEndSec)}s) chưa có sub — đang quét bù giọng nói...`,
+        );
+        try {
+          const introAudio = await extractCompressedAudioRange({
+            videoFile: params.videoFile,
+            startSec: 0,
+            endSec: introEndSec,
+            vocalBoost: true,
+          });
+          const rescued = await apiClient.rescueAudioRange(
+            created._id,
+            {
+              audioFile: introAudio,
+              startOffsetMs: 0,
+              endOffsetMs: Math.round(introEndSec * 1000),
+              engine: 'accurate',
+              mode: 'merge',
+              sourceLanguage: params.sourceLanguage,
+            },
+            byokKeys.groqApiKey,
+            byokKeys.geminiApiKey,
+          );
+          if (rescued.addedCount > 0) {
+            created = rescued.project;
+            introRescuedCount = rescued.addedCount;
+          }
+        } catch {
+          // Non-fatal: intro may genuinely be pure music/silence without voiceover
+        }
+      }
+
       setVideoFilesByProject((prev) => ({
         ...prev,
         [created._id]: params.videoFile,
@@ -611,12 +652,15 @@ export function SubtitleStudio() {
       setActiveProject(created);
       setShowVideoHome(false);
 
+      const introSuffix =
+        introRescuedCount > 0 ? ` · đã quét bù +${introRescuedCount} câu đoạn đầu` : '';
+
       if (params.targetLanguage === 'none') {
         setNotice(
-          `Đã tạo phụ đề gốc thông minh (${created.cues.length} dòng · ${formatProjectLanguageBadge(created.sourceLanguage, created.targetLanguage)}). Sẵn sàng chỉnh sửa & xuất MP4!`,
+          `Đã tạo phụ đề gốc thông minh (${created.cues.length} dòng${introSuffix} · ${formatProjectLanguageBadge(created.sourceLanguage, created.targetLanguage)}). Sẵn sàng chỉnh sửa & xuất MP4!`,
         );
       } else if (params.autoTranslate) {
-        setAsrProgress(90);
+        setAsrProgress(92);
         setAsrStage(
           params.targetLanguage === 'en-US'
             ? 'Đang đẩy vào hàng đợi dịch Tiếng Anh-Mỹ (en-US)...'
@@ -635,11 +679,11 @@ export function SubtitleStudio() {
             status: 'queued',
           });
           setNotice(
-            `Đã tạo sub gốc (${created.cues.length} dòng) và xếp hàng dịch tự động.`,
+            `Đã tạo sub gốc (${created.cues.length} dòng${introSuffix}) và xếp hàng dịch tự động.`,
           );
         } catch (transErr: unknown) {
           setNotice(
-            `Đã tạo sub gốc (${created.cues.length} dòng). Chưa tự dịch được: ${transErr instanceof Error ? transErr.message : 'thiếu Gemini key'}`,
+            `Đã tạo sub gốc (${created.cues.length} dòng${introSuffix}). Chưa tự dịch được: ${transErr instanceof Error ? transErr.message : 'thiếu Gemini key'}`,
           );
         }
       } else {
@@ -1644,6 +1688,7 @@ export function SubtitleStudio() {
         <StudioNleWorkspace
           project={activeProject}
           externalVideoFile={videoFilesByProject[activeProject._id] ?? null}
+          groqApiKey={byokKeys.groqApiKey}
           geminiApiKey={byokKeys.geminiApiKey}
           isTranslating={isTranslating}
           startingTranslation={startingTranslation}

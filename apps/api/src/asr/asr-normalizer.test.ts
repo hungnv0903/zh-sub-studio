@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  mergeRangeCues,
   normalizeWhisperSegments,
   normalizeWhisperWords,
+  reconcileWordsAndSegments,
   splitLongSegment,
 } from './asr-normalizer';
 
@@ -138,5 +140,119 @@ describe('asr-normalizer smart splitting', () => {
     expect(cues.length).toBeLessThanOrEqual(3);
     // Joined text must preserve spaces between words cleanly
     expect(cues.map((c) => c.zh).join(' ')).toContain('chúng ta sẽ đi bắt lươn đồng');
+  });
+
+  it('recovers missing intro/outro/gap speech from segments when Whisper words drops the opening', () => {
+    const words = [
+      { word: '咱们', start: 18.0, end: 18.5 },
+      { word: '开始', start: 18.5, end: 19.0 },
+      { word: '钓鱼吧。', start: 19.0, end: 20.0 },
+    ];
+    const segments = [
+      { start: 0.5, end: 5.5, text: '新的一年新的开始，终极寒冬庇护所来了！' },
+      { start: 18.0, end: 20.0, text: '咱们开始钓鱼吧。' },
+      { start: 28.0, end: 31.0, text: '谢谢大家收看！' },
+    ];
+
+    const { cues, recoveredFromSegments } = reconcileWordsAndSegments(words, segments, { language: 'zh' });
+    expect(recoveredFromSegments).toBe(true);
+    expect(cues.length).toBeGreaterThanOrEqual(3);
+    expect(cues[0]?.startMs).toBe(500);
+    expect(cues[0]?.zh).toContain('新的一年');
+    expect(cues.some((c) => c.zh.includes('咱们开始钓鱼吧'))).toBe(true);
+    expect(cues[cues.length - 1]?.zh).toContain('谢谢大家收看');
+    expect(cues.map((c) => c.id)).toEqual(cues.map((_, idx) => idx + 1));
+  });
+
+  it('merges rescued intro cues cleanly in merge and replace modes with shifted offsets', () => {
+    const existing = [
+      {
+        id: 1,
+        startTime: '00:00:18,000',
+        endTime: '00:00:21,000',
+        startMs: 18000,
+        endMs: 21000,
+        zh: '咱们开始钓鱼吧。',
+        vi: "Let's start fishing.",
+      },
+      {
+        id: 2,
+        startTime: '00:00:22,000',
+        endTime: '00:00:25,000',
+        startMs: 22000,
+        endMs: 25000,
+        zh: '今天零下十五度。',
+        vi: "It's -15°C today.",
+      },
+    ];
+
+    const rescuedLocal = [
+      {
+        id: 1,
+        startTime: '00:00:01,000',
+        endTime: '00:00:04,500',
+        startMs: 1000,
+        endMs: 4500,
+        zh: '大家好，欢迎来到寒冬庇护所。',
+      },
+      // Overlaps slightly with existing cue 1 (18000..21000) — must be skipped in merge mode
+      {
+        id: 2,
+        startTime: '00:00:17,800',
+        endTime: '00:00:19,500',
+        startMs: 17800,
+        endMs: 19500,
+        zh: '咱们开始',
+      },
+    ];
+
+    const merged = mergeRangeCues({
+      existingCues: existing,
+      rescuedCues: rescuedLocal,
+      startOffsetMs: 0,
+      endOffsetMs: 18500,
+      mode: 'merge',
+    });
+
+    expect(merged.addedCount).toBe(1);
+    expect(merged.cues).toHaveLength(3);
+    expect(merged.cues[0]).toMatchObject({
+      id: 1,
+      startMs: 1000,
+      endMs: 4500,
+      zh: '大家好，欢迎来到寒冬庇护所。',
+    });
+    expect(merged.cues[1]).toMatchObject({
+      id: 2,
+      startMs: 18000,
+      vi: "Let's start fishing.",
+    });
+
+    // Replace mode replaces existing cues inside [18000..21500]
+    const replaced = mergeRangeCues({
+      existingCues: existing,
+      rescuedCues: [
+        {
+          id: 1,
+          startTime: '00:00:00,200',
+          endTime: '00:00:02,500',
+          startMs: 200,
+          endMs: 2500,
+          zh: '重扫的新台词。',
+        },
+      ],
+      startOffsetMs: 18000,
+      endOffsetMs: 21500,
+      mode: 'replace',
+    });
+    expect(replaced.addedCount).toBe(1);
+    expect(replaced.cues).toHaveLength(2);
+    expect(replaced.cues[0]).toMatchObject({
+      id: 1,
+      startMs: 18200,
+      endMs: 20500,
+      zh: '重扫的新台词。',
+    });
+    expect(replaced.cues[1]?.zh).toBe('今天零下十五度。');
   });
 });

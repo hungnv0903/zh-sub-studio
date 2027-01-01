@@ -198,4 +198,46 @@ describe('AsrService', () => {
       }),
     ).rejects.toThrow(/groq api key/i);
   });
+
+  it('uses full whisper-large-v3 model when engine is accurate and reconciles missing intro segments', async () => {
+    let capturedReq: GroqTranscriptionRequest | undefined;
+    const mockClient: GroqTranscriptionClient = {
+      audio: {
+        transcriptions: {
+          create: vi.fn(async (req: GroqTranscriptionRequest) => {
+            capturedReq = req;
+            return {
+              words: [
+                { word: '咱们', start: 16.0, end: 16.6 },
+                { word: '出发。', start: 16.6, end: 17.4 },
+              ],
+              segments: [
+                { start: 0.8, end: 5.0, text: '欢迎来到冬季露营。' },
+                { start: 16.0, end: 17.4, text: '咱们出发。' },
+              ],
+            };
+          }),
+        },
+      },
+    };
+
+    const service = new AsrService(
+      makeConfig({ GROQ_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    const result = await service.transcribeAudio({
+      buffer: Buffer.from('intro-audio'),
+      filename: 'intro.mp3',
+      mimeType: 'audio/mpeg',
+      engine: 'accurate',
+      retryBaseDelayMs: 0,
+    });
+
+    expect(capturedReq?.model).toBe('whisper-large-v3');
+    expect(result.model).toBe('whisper-large-v3');
+    expect(result.cues.length).toBeGreaterThanOrEqual(2);
+    expect(result.cues[0]?.startMs).toBe(800);
+    expect(result.cues[0]?.zh).toContain('欢迎来到冬季露营');
+  });
 });

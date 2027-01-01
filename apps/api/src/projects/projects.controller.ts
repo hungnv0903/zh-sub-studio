@@ -33,6 +33,7 @@ import type { Response } from 'express';
 import { Observable } from 'rxjs';
 import { AuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
 import {
+  AsrRangeDto,
   BatchTranslateDto,
   ExtractGlossaryDto,
   GenerateYoutubeMetadataDto,
@@ -225,6 +226,36 @@ export class ProjectsController {
     @Headers('x-gemini-api-key') byokApiKey?: string,
   ) {
     return this.projectsService.resegmentCues(id, dto, byokApiKey, req.user?.sub);
+  }
+
+  @Post(':id/asr-range')
+  @ApiOperation({
+    summary: 'Quét bù ASR độ chính xác cao (Whisper Large v3 / Gemini Audio) cho một đoạn thời gian cụ thể và gộp vào phụ đề',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiHeader({ name: 'x-groq-api-key', required: false, description: 'BYOK Groq API key' })
+  @ApiHeader({ name: 'x-gemini-api-key', required: false, description: 'BYOK Gemini API key' })
+  @UseInterceptors(
+    FileInterceptor('audio', {
+      limits: { fileSize: MAX_AUDIO_FILE_BYTES },
+    }),
+  )
+  asrRange(
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Body() dto: AsrRangeDto,
+    @Req() req: AuthenticatedRequest,
+    @Headers('x-groq-api-key') groqApiKey?: string,
+    @Headers('x-gemini-api-key') geminiApiKey?: string,
+  ) {
+    return this.projectsService.rescueAudioRange(
+      id,
+      file,
+      dto,
+      groqApiKey,
+      geminiApiKey,
+      req.user?.sub,
+    );
   }
 
   @Delete(':id')

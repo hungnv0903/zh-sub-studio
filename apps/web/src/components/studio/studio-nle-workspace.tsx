@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  AudioLines,
   AudioWaveform,
   Blend,
   BookOpen,
@@ -127,12 +128,14 @@ import {
 } from '@/lib/types';
 import { GlossaryPanel } from './glossary-panel';
 import { HardsubOcrDialog } from './hardsub-ocr-dialog';
+import { RangeAsrDialog } from './range-asr-dialog';
 import { VideoBurnInDialog } from './video-burn-in-dialog';
 import { WaveformTimeline } from './waveform-timeline';
 
 interface StudioNleWorkspaceProps {
   project: ProjectDetail;
   externalVideoFile: File | null;
+  groqApiKey?: string;
   geminiApiKey?: string;
   isTranslating: boolean;
   startingTranslation: boolean;
@@ -286,6 +289,7 @@ const STAGE_ASPECT_CLASS: Record<AspectRatioPreset, string> = {
 export function StudioNleWorkspace({
   project,
   externalVideoFile,
+  groqApiKey,
   geminiApiKey,
   isTranslating,
   startingTranslation,
@@ -401,6 +405,8 @@ export function StudioNleWorkspace({
 
   const [burnOpen, setBurnOpen] = useState(false);
   const [ocrOpen, setOcrOpen] = useState(false);
+  const [rangeAsrOpen, setRangeAsrOpen] = useState(false);
+  const [rangeAsrKey, setRangeAsrKey] = useState(0);
 
   // Client-side AI Dubbing state (generation runs globally via useDubbingManagerStore, cached in IndexedDB per project)
   const [dubClips, setDubClips] = useState<Record<number, StoredDubbingClip>>({});
@@ -2339,6 +2345,25 @@ export function StudioNleWorkspace({
                   >
                     <Crop className="h-3.5 w-3.5 text-sky-accent" />
                     <span className="hidden sm:inline">Safe Zone</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!activeVideoFile}
+                    onClick={() => {
+                      setRangeAsrKey((k) => k + 1);
+                      setRangeAsrOpen(true);
+                    }}
+                    title="Quét bù giọng nói (Whisper Large v3 / Gemini Audio) cho đoạn bị sót phụ đề"
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-1 lg:px-2.5 text-[10px] lg:text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer ${
+                      cues.length > 0 && (cues[0]?.startMs ?? 0) >= 3_000
+                        ? 'bg-primary/15 text-primary ring-1 ring-primary/40 hover:bg-primary/25'
+                        : 'bg-surface-high text-on-surface hover:bg-surface-highest'
+                    }`}
+                  >
+                    <AudioLines className="h-3.5 w-3.5 text-primary" />
+                    <span className="hidden sm:inline">Bù giọng</span>
+                    <span className="sm:hidden">ASR</span>
                   </button>
 
                   <button
@@ -4299,6 +4324,31 @@ export function StudioNleWorkspace({
             extractedCues.map((c) => c.id),
             true,
             'Nhận diện phụ đề OCR',
+          );
+        }}
+      />
+
+      <RangeAsrDialog
+        key={rangeAsrKey}
+        open={rangeAsrOpen}
+        onOpenChange={setRangeAsrOpen}
+        projectId={project._id}
+        videoFile={activeVideoFile}
+        videoDurationMs={videoMeta.durationMs}
+        currentTimeMs={currentTimeMs}
+        cues={cues}
+        sourceLanguage={project.sourceLanguage ?? 'zh'}
+        groqApiKey={groqApiKey}
+        geminiApiKey={geminiApiKey}
+        onComplete={(nextCues, addedCount, modelLabel) => {
+          onReplaceCues(
+            nextCues,
+            nextCues.map((c) => c.id),
+            true,
+            `Quét bù giọng ASR (+${addedCount} dòng)`,
+          );
+          onNotify(
+            `Đã quét bù thêm +${addedCount} dòng phụ đề (${modelLabel}). Bấm "Dịch AI" nếu cần dịch các dòng mới.`,
           );
         }}
       />

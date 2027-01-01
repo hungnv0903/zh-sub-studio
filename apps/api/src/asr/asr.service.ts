@@ -5,7 +5,7 @@ import { withExponentialBackoff } from '../subtitles/retry';
 import type { SourceLanguage, SubtitleCue } from '../subtitles/subtitle.types';
 import {
   normalizeWhisperSegments,
-  normalizeWhisperWords,
+  reconcileWordsAndSegments,
   type WhisperSegment,
   type WhisperWord,
 } from './asr-normalizer';
@@ -15,8 +15,11 @@ import {
 } from './gemini-asr-fallback';
 
 export const DEFAULT_GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
+export const ACCURATE_GROQ_WHISPER_MODEL = 'whisper-large-v3';
 export const GROQ_CLIENT_FACTORY = Symbol('GROQ_CLIENT_FACTORY');
 export const MAX_ASR_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB (Groq Whisper free limit)
+
+export type AsrEngineMode = 'fast' | 'accurate' | 'gemini';
 
 const ALLOWED_AUDIO_EXTENSIONS = new Set([
   '.mp3',
@@ -73,6 +76,7 @@ export interface TranscribeAudioInput {
   filename: string;
   mimeType: string;
   language?: SourceLanguage | string;
+  engine?: AsrEngineMode;
   model?: string;
   apiKey?: string;
   geminiApiKey?: string;
@@ -185,6 +189,7 @@ export class AsrService {
   async transcribeAudio(input: TranscribeAudioInput): Promise<TranscribeAudioResult> {
     this.validateAudioOnly(input);
 
+    const engine: AsrEngineMode = input.engine ?? 'fast';
     const groqKey =
       input.apiKey?.trim() ||
       this.configService.get<string>('GROQ_API_KEY')?.trim();
@@ -192,11 +197,32 @@ export class AsrService {
       input.geminiApiKey?.trim() ||
       this.configService.get<string>('GEMINI_API_KEY')?.trim();
 
+    if (engine === 'gemini') {
+      if (!geminiKey) {
+        throw new Error(
+          'Missing Gemini API key for Gemini Audio ASR. Provide x-gemini-api-key or set GEMINI_API_KEY.',
+        );
+      }
+      const cues = await transcribeWithGeminiAudio({
+        apiKey: geminiKey,
+        buffer: input.buffer,
+        mimeType: input.mimeType || 'audio/mpeg',
+        languageCode: resolveGeminiLanguageCode(input.language),
+      });
+      return {
+        cues,
+        provider: 'gemini',
+        model: GEMINI_ASR_MODEL,
+      };
+    }
+
     if (groqKey) {
       const model =
         input.model?.trim() ||
-        this.configService.get<string>('GROQ_WHISPER_MODEL')?.trim() ||
-        DEFAULT_GROQ_WHISPER_MODEL;
+        (engine === 'accurate'
+          ? ACCURATE_GROQ_WHISPER_MODEL
+          : this.configService.get<string>('GROQ_WHISPER_MODEL')?.trim() ||
+            DEFAULT_GROQ_WHISPER_MODEL);
 
       try {
         const client = this.clientFactory(groqKey);
@@ -224,11 +250,13 @@ export class AsrService {
 
         const effectiveLang = language ?? response.language;
         const hasWords = Array.isArray(response.words) && response.words.length > 0;
-        const cues = hasWords
-          ? normalizeWhisperWords(response.words!, { language: effectiveLang })
-          : normalizeWhisperSegments(response.segments ?? [], {
-              language: effectiveLang,
-            });
+        const reconciled = reconcileWordsAndSegments(
+          response.words ?? [],
+          response.segments ?? [],
+          { language: effectiveLang },
+        );
+        const cues = reconciled.cues;
+
         if (cues.length === 0 && response.text?.trim()) {
           return {
             cues: normalizeWhisperSegments(
@@ -241,9 +269,27 @@ export class AsrService {
           };
         }
 
+        // In accurate rescue mode, if Groq still heard 0 speech (e.g. loud BGM), try Gemini Audio
+        if (cues.length === 0 && engine === 'accurate' && geminiKey) {
+          const geminiCues = await transcribeWithGeminiAudio({
+            apiKey: geminiKey,
+            buffer: input.buffer,
+            mimeType: input.mimeType || 'audio/mpeg',
+            languageCode: resolveGeminiLanguageCode(input.language),
+          });
+          return {
+            cues: geminiCues,
+            provider: 'gemini',
+            model: GEMINI_ASR_MODEL,
+          };
+        }
+
         return {
           cues,
-          ...(hasWords ? { words: response.words } : {}),
+          // Only forward raw `words` when it covers the full cue list (no extra segments recovered)
+          ...(hasWords && !reconciled.recoveredFromSegments
+            ? { words: response.words }
+            : {}),
           detectedLanguage: response.language,
           provider: 'groq',
           model,

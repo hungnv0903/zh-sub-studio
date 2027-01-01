@@ -30,6 +30,71 @@ export interface ExtractAudioOptions {
   onProgress?: (percent: number, stage: string) => void;
 }
 
+export interface ExtractAudioRangeOptions {
+  videoFile: File;
+  startSec: number;
+  endSec: number;
+  vocalBoost?: boolean;
+  onProgress?: (percent: number, stage: string) => void;
+}
+
+export interface BuildAudioExtractArgsParams {
+  inputName: string;
+  outputName: string;
+  startSec?: number;
+  durationSec?: number;
+  vocalBoost?: boolean;
+  useFilter?: boolean;
+}
+
+export const SPEECH_ENHANCE_FILTER =
+  'highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15';
+export const VOCAL_BOOST_FILTER =
+  'highpass=f=140,lowpass=f=4800,dynaudnorm=f=100:g=11';
+
+export function buildAudioExtractArgs({
+  inputName,
+  outputName,
+  startSec,
+  durationSec,
+  vocalBoost = false,
+  useFilter = true,
+}: BuildAudioExtractArgsParams): string[] {
+  const args: string[] = [];
+  if (typeof startSec === 'number' && Number.isFinite(startSec) && startSec > 0) {
+    args.push('-ss', startSec.toFixed(3));
+  }
+  args.push('-i', inputName);
+  if (
+    typeof durationSec === 'number' &&
+    Number.isFinite(durationSec) &&
+    durationSec > 0
+  ) {
+    args.push('-t', durationSec.toFixed(3));
+  }
+  args.push('-vn', '-ac', '1', '-ar', '16000');
+  if (useFilter) {
+    args.push('-af', vocalBoost ? VOCAL_BOOST_FILTER : SPEECH_ENHANCE_FILTER);
+  }
+  args.push('-b:a', '32k', outputName);
+  return args;
+}
+
+async function execExtractWithFallback(
+  ffmpeg: FFmpeg,
+  params: Omit<BuildAudioExtractArgsParams, 'useFilter'>,
+): Promise<void> {
+  try {
+    const code = await ffmpeg.exec(
+      buildAudioExtractArgs({ ...params, useFilter: true }),
+    );
+    if (code === 0) return;
+  } catch {
+    // Fallback below if filter graph is unsupported on an unusual audio stream
+  }
+  await ffmpeg.exec(buildAudioExtractArgs({ ...params, useFilter: false }));
+}
+
 export async function extractCompressedAudio({
   videoFile,
   onProgress,
@@ -42,7 +107,7 @@ export async function extractCompressedAudio({
 
       const progressHandler = ({ progress }: { progress: number }) => {
         const pct = Math.min(96, Math.max(15, Math.round(progress * 100)));
-        onProgress?.(pct, `Đang tách track audio nén nhẹ (${pct}%)...`);
+        onProgress?.(pct, `Đang tách & lọc rõ giọng nói (${pct}%)...`);
       };
 
       ffmpeg.on('progress', progressHandler);
@@ -55,19 +120,12 @@ export async function extractCompressedAudio({
         onProgress?.(12, 'Đang đọc video cục bộ...');
         await ffmpeg.writeFile(inputName, await fetchFile(videoFile));
 
-        // 16kHz mono 32kbps MP3 (~2.4 MB per 10 min) — optimal for Whisper ASR
-        await ffmpeg.exec([
-          '-i',
+        // 16kHz mono 32kbps MP3 (~2.4 MB per 10 min) + gentle vocal clarity filter for Whisper ASR
+        await execExtractWithFallback(ffmpeg, {
           inputName,
-          '-vn',
-          '-ac',
-          '1',
-          '-ar',
-          '16000',
-          '-b:a',
-          '32k',
           outputName,
-        ]);
+          vocalBoost: false,
+        });
 
         const raw = await ffmpeg.readFile(outputName);
         const bytes =
@@ -80,7 +138,10 @@ export async function extractCompressedAudio({
           type: 'audio/mpeg',
         });
 
-        onProgress?.(100, `Đã tách audio (${(audioFile.size / 1024 / 1024).toFixed(2)} MB).`);
+        onProgress?.(
+          100,
+          `Đã tách audio (${(audioFile.size / 1024 / 1024).toFixed(2)} MB).`,
+        );
         return audioFile;
       } finally {
         ffmpeg.off('progress', progressHandler);
@@ -102,6 +163,80 @@ export async function extractCompressedAudio({
           4,
           'Đang chờ tác vụ xuất video hoàn tất bước ffmpeg.wasm...',
         );
+      },
+    },
+  );
+}
+
+/**
+ * Slices a short compressed audio clip [startSec, endSec] strictly client-side
+ * with optional aggressive vocal-boost filtering for intro / BGM-heavy ASR gap rescue.
+ */
+export async function extractCompressedAudioRange({
+  videoFile,
+  startSec,
+  endSec,
+  vocalBoost = true,
+  onProgress,
+}: ExtractAudioRangeOptions): Promise<File> {
+  const safeStart = Math.max(0, startSec);
+  const safeDuration = Math.max(0.5, endSec - safeStart);
+
+  return runWithFfmpegLock(
+    'audio-range-extract',
+    async () => {
+      onProgress?.(10, 'Đang khởi tạo ffmpeg.wasm...');
+      const ffmpeg = await getSharedFfmpeg((msg) => onProgress?.(15, msg));
+
+      const ext = videoFile.name.split('.').pop()?.toLowerCase() || 'mp4';
+      const inputName = `range_input.${ext}`;
+      const outputName = 'range_output.mp3';
+
+      try {
+        onProgress?.(30, 'Đang cắt đoạn âm thanh & tách rõ giọng nói...');
+        await ffmpeg.writeFile(inputName, await fetchFile(videoFile));
+
+        await execExtractWithFallback(ffmpeg, {
+          inputName,
+          outputName,
+          startSec: safeStart,
+          durationSec: safeDuration,
+          vocalBoost,
+        });
+
+        const raw = await ffmpeg.readFile(outputName);
+        const bytes =
+          raw instanceof Uint8Array
+            ? new Uint8Array(raw)
+            : new TextEncoder().encode(raw);
+
+        const audioFile = new File(
+          [bytes.buffer],
+          `range_${Math.round(safeStart)}s_${Math.round(safeStart + safeDuration)}s.mp3`,
+          { type: 'audio/mpeg' },
+        );
+
+        onProgress?.(
+          100,
+          `Đã cắt đoạn audio (${Math.max(1, Math.round(audioFile.size / 1024))} KB).`,
+        );
+        return audioFile;
+      } finally {
+        try {
+          await ffmpeg.deleteFile(inputName);
+        } catch {
+          // ignore cleanup error
+        }
+        try {
+          await ffmpeg.deleteFile(outputName);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    },
+    {
+      onWaiting: () => {
+        onProgress?.(5, 'Đang chờ ffmpeg.wasm sẵn sàng...');
       },
     },
   );

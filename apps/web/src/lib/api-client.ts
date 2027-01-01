@@ -215,6 +215,55 @@ export const apiClient = {
     );
   },
 
+  rescueAudioRange(
+    projectId: string,
+    params: {
+      audioFile: File;
+      startOffsetMs: number;
+      endOffsetMs?: number;
+      engine?: 'fast' | 'accurate' | 'gemini';
+      mode?: 'merge' | 'replace';
+      sourceLanguage?: SourceLanguage;
+    },
+    groqApiKey?: string,
+    geminiApiKey?: string,
+  ): Promise<{
+    project: ProjectDetail;
+    addedCount: number;
+    provider: 'groq' | 'gemini';
+    model: string;
+  }> {
+    const formData = new FormData();
+    formData.append('audio', params.audioFile);
+    formData.append('startOffsetMs', String(Math.max(0, Math.round(params.startOffsetMs))));
+    if (typeof params.endOffsetMs === 'number' && params.endOffsetMs > params.startOffsetMs) {
+      formData.append('endOffsetMs', String(Math.round(params.endOffsetMs)));
+    }
+    if (params.engine) {
+      formData.append('engine', params.engine);
+    }
+    if (params.mode) {
+      formData.append('mode', params.mode);
+    }
+    if (params.sourceLanguage) {
+      formData.append('sourceLanguage', params.sourceLanguage);
+    }
+
+    return requestJson<{
+      project: ProjectDetail;
+      addedCount: number;
+      provider: 'groq' | 'gemini';
+      model: string;
+    }>(
+      `/projects/${encodeURIComponent(projectId)}/asr-range`,
+      {
+        method: 'POST',
+        body: formData,
+      },
+      { groqApiKey, geminiApiKey },
+    );
+  },
+
   updateProjectMeta(
     id: string,
     payload: Partial<{

@@ -10,6 +10,7 @@ import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import { Model, Types } from 'mongoose';
+import { mergeRangeCues } from '../asr/asr-normalizer';
 import { AsrService } from '../asr/asr.service';
 import { SubtitleResegmenterService } from '../asr/subtitle-resegmenter.service';
 import { Series, type SeriesDocument } from '../series/schemas/series.schema';
@@ -28,6 +29,7 @@ import { buildSrt, parseSrtBuffer } from '../subtitles/srt-parser';
 import { lintSubtitles } from '../subtitles/subtitle-linter';
 import type { GlossaryEntry, PronounRule } from '../subtitles/subtitle.types';
 import {
+  AsrRangeDto,
   BatchTranslateDto,
   ExtractGlossaryDto,
   GenerateYoutubeMetadataDto,
@@ -467,6 +469,148 @@ export class ProjectsService {
       applied: true,
       beforeCount,
       afterCount: nextCues.length,
+    };
+  }
+
+  async rescueAudioRange(
+    id: string,
+    file: Express.Multer.File,
+    dto: AsrRangeDto,
+    groqApiKey?: string,
+    geminiApiKey?: string,
+    userId?: string,
+  ): Promise<{
+    project: ProjectDocument;
+    addedCount: number;
+    provider: 'groq' | 'gemini';
+    model: string;
+  }> {
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      throw new BadRequestException('Compressed audio range slice is required.');
+    }
+
+    const project = await this.findById(id, userId);
+    const sourceLanguage = dto.sourceLanguage ?? project.sourceLanguage ?? 'zh';
+    const engine = dto.engine ?? 'accurate';
+    const mode = dto.mode ?? 'merge';
+    const startOffsetMs = Math.max(0, Math.round(dto.startOffsetMs ?? 0));
+    const endOffsetMs =
+      typeof dto.endOffsetMs === 'number' && dto.endOffsetMs > startOffsetMs
+        ? Math.round(dto.endOffsetMs)
+        : undefined;
+
+    const startedAt = Date.now();
+    let asrResult;
+    try {
+      asrResult = await this.asrService.transcribeAudio({
+        buffer: file.buffer,
+        filename: file.originalname || 'range.mp3',
+        mimeType: file.mimetype || 'audio/mpeg',
+        language: sourceLanguage,
+        engine,
+        apiKey: groqApiKey,
+        geminiApiKey,
+      });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Range ASR transcription failed.';
+      throw new BadRequestException(message);
+    }
+
+    if (asrResult.cues.length === 0) {
+      this.logger.log(
+        `rescueAudioRange(${id}): 0 speech cues detected in [${startOffsetMs}..${endOffsetMs ?? 'end'}ms] via ${asrResult.provider}/${asrResult.model} (${Date.now() - startedAt}ms)`,
+      );
+      return {
+        project,
+        addedCount: 0,
+        provider: asrResult.provider,
+        model: asrResult.model,
+      };
+    }
+
+    const resegmented = await this.subtitleResegmenter.resegment({
+      cues: asrResult.cues,
+      words: asrResult.words,
+      sourceLanguage:
+        sourceLanguage === 'auto' && asrResult.detectedLanguage
+          ? asrResult.detectedLanguage
+          : sourceLanguage,
+      apiKey: geminiApiKey,
+      perBlockTimeoutMs: 8_000,
+      totalTimeoutMs: 12_000,
+      maxRetries: 0,
+      concurrency: 3,
+    });
+
+    const isSameLanguageCaption = project.targetLanguage === 'none';
+    const rescuedCues = isSameLanguageCaption
+      ? resegmented.cues.map((c) => ({ ...c, vi: c.zh }))
+      : resegmented.cues;
+
+    const existingPlain = project.cues.map((c) => ({
+      id: c.id,
+      startTime: c.startTime,
+      endTime: c.endTime,
+      startMs: c.startMs,
+      endMs: c.endMs,
+      zh: c.zh,
+      vi: c.vi,
+      disabled: c.disabled,
+    }));
+
+    const merged = mergeRangeCues({
+      existingCues: existingPlain,
+      rescuedCues,
+      startOffsetMs,
+      endOffsetMs,
+      mode,
+    });
+
+    if (merged.addedCount === 0) {
+      this.logger.log(
+        `rescueAudioRange(${id}): detected ${rescuedCues.length} cues but all overlapped existing cues (${Date.now() - startedAt}ms)`,
+      );
+      return {
+        project,
+        addedCount: 0,
+        provider: asrResult.provider,
+        model: asrResult.model,
+      };
+    }
+
+    const totalChunks = Math.ceil(merged.cues.length / DEFAULT_CHUNK_SIZE);
+    const lintIssues = lintSubtitles(merged.cues, {
+      allowHanzi: isSameLanguageCaption,
+    });
+
+    const updated = await this.projectModel
+      .findByIdAndUpdate(
+        id,
+        {
+          $set: {
+            cues: merged.cues,
+            lintIssues,
+            totalChunks,
+          },
+        },
+        { new: true },
+      )
+      .exec();
+
+    if (!updated) {
+      throw new NotFoundException(`Project "${id}" not found.`);
+    }
+
+    this.logger.log(
+      `rescueAudioRange(${id}): merged +${merged.addedCount} cues in [${startOffsetMs}..${endOffsetMs ?? 'end'}ms] via ${asrResult.provider}/${asrResult.model} in ${Date.now() - startedAt}ms`,
+    );
+
+    return {
+      project: updated,
+      addedCount: merged.addedCount,
+      provider: asrResult.provider,
+      model: asrResult.model,
     };
   }
 

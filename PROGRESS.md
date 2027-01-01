@@ -22,6 +22,7 @@
 | Đợt nâng cấp **Ngắt câu AI 3 tầng & Đa ngôn ngữ (`en-US` + Auto-Caption)** | Ngắt câu & thêm dấu câu thông minh 3 tầng sau ASR (Whisper prompt đa ngôn ngữ, Smart Lookback Split theo khoảng nghỉ & trợ từ, AI Semantic Re-Segmentation + khớp ngược mốc thời gian + nút `Ngắt câu AI`), Tạo phụ đề cùng ngôn ngữ không dịch (`ZH`/`VI`/`EN`/`Auto`), Dịch + Glossary + Rewrite + SEO + 5 giọng Lồng tiếng **Anh-Mỹ (`en-US`)** | 🟢 Hoàn thành | `2027-01-01` |
 | Đợt hoàn thiện **Giao diện Mobile toàn ứng dụng (CapCut-style)** | Responsive toàn diện (`< 1024px`, giữ nguyên 100% Desktop `lg:`): Auth 1 cột tối ưu mobile, Header gọn 1 dòng + Bottom Sheet Menu + Drawer Dự án trượt ngang, Studio NLE kiểu CapCut (ghim Video trên cùng, kéo thả cảm ứng `touch-none`, bật/tắt Waveform Timeline, thanh 7 tab công cụ cố định dưới đáy + `safe-area-inset-bottom`), tối ưu Dropzone, Timeline & toàn bộ Modals | 🟢 Hoàn thành | `2027-01-01` |
 | Đợt tối ưu **Tốc độ tách sub 70% & Lịch sử tải bền bỉ qua F5** | Chuyển Ngắt câu AI sang `gemini-3.1-flash-lite` (`thinking_level: 'minimal'`), tắt retry ngầm 34s + Circuit Breaker (`429`/`401`/`403`/`404`) + song song 3 luồng (`1.200` chữ Hán/block, ngân sách `18s`), thanh tiến trình mượt `70% → 88%`; lưu lịch sử 25 video tải vào `localStorage` kèm `sourceUrl` tự làm mới link CDN hết hạn sau F5 | 🟢 Hoàn thành | `2027-01-01` |
+| Đợt nâng cấp **Dự phòng Dịch AI & Quét bù giọng 4 lớp (Intro Gap Rescue)** | Chuỗi dự phòng `gemini-helium → gemini-3.5-flash-lite → gemini-3.1-flash-lite` cho Dịch/Glossary/Rewrite/SEO, lưu tiến độ dịch từng cụm xuống DB, hiển thị lỗi + nút Thử dịch lại; nâng giọng tách audio (`highpass/lowpass/dynaudnorm`), thu hồi `segments` bị hụt, tự động quét bù đoạn mở đầu trống (`Whisper Large v3` + `Gemini Audio`) và nút `Bù giọng` theo khoảng thời gian trong Studio | 🟢 Hoàn thành | `2027-01-01` |
 | Giai đoạn mở rộng (**S1–S2 & D4**) | Đăng trực tiếp **YouTube (Shorts/Video)** & **Facebook Fanpage Reels**, Lồng tiếng AI đa nhân vật / cao cấp (chi tiết tại `docs/ke_hoach_mo_rong.md`) | ⏳ Kế hoạch | — |
 
 ---
@@ -470,7 +471,12 @@
   - Sửa `buildTranslationOutputSchema` theo đúng ngôn ngữ đích `en-US` (bỏ mô tả tiếng Việt cũ), gia cố `parseTranslatedArray` lọc khung markdown & ép kiểu `id` chuỗi số.
   - Lưu từng cụm đã dịch xuống MongoDB ngay sau mỗi cụm `40` dòng & nâng `lockDuration: 120_000` trong `translation.processor.ts` (video dài 13+ phút không bị mất tiến độ nếu gặp lỗi mạng).
   - Hiển thị banner chi tiết `errorMessage` + nút **Thử dịch lại** 1 chạm trong Studio (`subtitle-studio.tsx`) và dòng báo lỗi + tooltip trên thẻ dự án (`project-library-panel.tsx`).
+- [x] **Xử lý sót sub đoạn mở đầu có nhạc nền & Quét bù giọng theo đoạn (4 lớp):**
+  - **Lớp 1 (`audio-extractor.ts` + `audio-extractor.test.ts`):** Bổ sung chuỗi lọc giọng nói `highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15` khi tách MP3 (có fallback tự động về lệnh gốc) và hàm `extractCompressedAudioRange` cắt đoạn cực nhanh kèm **Vocal Boost** (`highpass=f=140,lowpass=f=4800,dynaudnorm=f=100:g=11`).
+  - **Lớp 2 (`asr-normalizer.ts` + `asr.service.ts` + unit tests):** Thêm `reconcileWordsAndSegments` thu hồi tự động đoạn đầu/cuối nếu `words` bị hụt so với `segments`, `mergeRangeCues` gộp/thay thế không chồng mốc, và mở rộng chế độ `accurate` (**`whisper-large-v3`** 32 lớp + fallback **`gemini-transcribe-1`** khi trả rỗng) và `gemini`.
+  - **Lớp 3 (`POST /projects/:id/asr-range`, `subtitle-studio.tsx`):** Tự động phát hiện đoạn đầu trống (`firstCue.startMs >= 4.000ms`), cắt nhanh `[0s → đầu câu 1]` (tối đa `90s`) trên trình duyệt và quét bù bằng `Whisper Large v3` + `Vocal Boost` trước khi đẩy đi dịch.
+  - **Lớp 4 (`range-asr-dialog.tsx`, `studio-nle-workspace.tsx`):** Bổ sung nút **`Bù giọng`** cạnh nút `OCR` cho phép quét bù thủ công bất kỳ khoảng thời gian nào (tự gợi ý `00:00 → câu đầu tiên`), chọn `Whisper Large v3` hoặc `Gemini Audio`, bật/tắt `Lọc nhạc nền mạnh`, chế độ `Gộp thêm`/`Thay đoạn này` và hỗ trợ `Ctrl+Z`.
 
 #### Kết quả kiểm chứng (`2027-01-01`)
-- `apps/api`: `vitest` (**17/17 files · 94/94 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
-- `apps/web`: `vitest` (**5/5 files · 22/22 tests**), `tsc --noEmit`, `eslint` & `next build` production (Turbopack) → **PASS (0 lỗi, 0 cảnh báo)**.
+- `apps/api`: `vitest` (**17/17 files · 97/97 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
+- `apps/web`: `vitest` (**6/6 files · 25/25 tests**), `tsc --noEmit`, `eslint` & `next build` production (Turbopack) → **PASS (0 lỗi, 0 cảnh báo)**.

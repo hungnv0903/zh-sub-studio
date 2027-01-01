@@ -502,3 +502,155 @@ export function normalizeWhisperSegments(
 
   return clampOverlappingCues(cues);
 }
+
+/**
+ * Reconciles Whisper word-level timestamps with segment-level timestamps.
+ * When Whisper drops leading intro, trailing outro, or mid-video speech from `words`
+ * (common on >10 min videos or music-heavy intros), recovers those uncovered segments
+ * and merges them chronologically without duplicating covered speech.
+ */
+export function reconcileWordsAndSegments(
+  words: WhisperWord[],
+  segments: WhisperSegment[],
+  options: SmartSegmentOptions = {},
+): { cues: SubtitleCue[]; recoveredFromSegments: boolean } {
+  const hasWords = Array.isArray(words) && words.length > 0;
+  const hasSegments = Array.isArray(segments) && segments.length > 0;
+
+  if (!hasWords) {
+    return {
+      cues: hasSegments ? normalizeWhisperSegments(segments, options) : [],
+      recoveredFromSegments: false,
+    };
+  }
+
+  const wordCues = normalizeWhisperWords(words, options);
+  if (!hasSegments) {
+    return { cues: wordCues, recoveredFromSegments: false };
+  }
+
+  const missingSegments: WhisperSegment[] = [];
+  for (const seg of segments) {
+    const text = (seg.text ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const segStartMs = Math.max(0, Math.round((seg.start ?? 0) * 1000));
+    const segEndMs = Math.max(segStartMs + 100, Math.round((seg.end ?? 0) * 1000));
+    const segDur = segEndMs - segStartMs;
+
+    const coveredByWords = wordCues.some((cue) => {
+      const overlap = Math.min(cue.endMs, segEndMs) - Math.max(cue.startMs, segStartMs);
+      return overlap >= Math.min(350, Math.round(segDur * 0.35));
+    });
+
+    if (!coveredByWords) {
+      missingSegments.push(seg);
+    }
+  }
+
+  if (missingSegments.length === 0) {
+    return { cues: wordCues, recoveredFromSegments: false };
+  }
+
+  const recoveredCues = normalizeWhisperSegments(missingSegments, options);
+  if (recoveredCues.length === 0) {
+    return { cues: wordCues, recoveredFromSegments: false };
+  }
+
+  const merged = [...wordCues, ...recoveredCues]
+    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+    .map((cue, idx) => ({ ...cue, id: idx + 1 }));
+
+  return {
+    cues: clampOverlappingCues(merged),
+    recoveredFromSegments: true,
+  };
+}
+
+export interface MergeRangeCuesParams {
+  existingCues: SubtitleCue[];
+  rescuedCues: SubtitleCue[];
+  startOffsetMs: number;
+  endOffsetMs?: number;
+  mode: 'merge' | 'replace';
+}
+
+/**
+ * Shifts rescued ASR cues by `startOffsetMs` and merges or replaces them inside
+ * an existing project's subtitle timeline cleanly without overlapping timestamps.
+ */
+export function mergeRangeCues(params: MergeRangeCuesParams): {
+  cues: SubtitleCue[];
+  addedCount: number;
+} {
+  const offset = Math.max(0, Math.round(params.startOffsetMs));
+  const rangeEnd =
+    typeof params.endOffsetMs === 'number' && params.endOffsetMs > offset
+      ? Math.round(params.endOffsetMs)
+      : null;
+
+  const shiftedRescued: SubtitleCue[] = [];
+  for (const cue of params.rescuedCues) {
+    const text = cue.zh.replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+
+    const startMs = offset + Math.max(0, Math.round(cue.startMs));
+    const rawEndMs = offset + Math.max(Math.round(cue.startMs) + 100, Math.round(cue.endMs));
+    if (rangeEnd !== null && startMs >= rangeEnd + 300) {
+      continue;
+    }
+    const endMs =
+      rangeEnd !== null ? Math.min(Math.max(startMs + 100, rawEndMs), rangeEnd + 500) : rawEndMs;
+
+    shiftedRescued.push({
+      ...cue,
+      startMs,
+      endMs,
+      startTime: msToSrtTimestamp(startMs),
+      endTime: msToSrtTimestamp(endMs),
+      zh: text,
+    });
+  }
+
+  if (shiftedRescued.length === 0) {
+    return { cues: params.existingCues, addedCount: 0 };
+  }
+
+  const effectiveRangeEnd =
+    rangeEnd ?? Math.max(...shiftedRescued.map((c) => c.endMs));
+
+  let keptExisting: SubtitleCue[];
+  let acceptedRescued: SubtitleCue[];
+
+  if (params.mode === 'replace') {
+    keptExisting = params.existingCues.filter((cue) => {
+      const overlap =
+        Math.min(cue.endMs, effectiveRangeEnd) - Math.max(cue.startMs, offset);
+      const dur = Math.max(1, cue.endMs - cue.startMs);
+      return overlap < Math.min(250, Math.round(dur * 0.35));
+    });
+    acceptedRescued = shiftedRescued;
+  } else {
+    keptExisting = [...params.existingCues];
+    acceptedRescued = shiftedRescued.filter((rc) => {
+      const dur = Math.max(1, rc.endMs - rc.startMs);
+      const overlapsExisting = keptExisting.some((ec) => {
+        const overlap = Math.min(ec.endMs, rc.endMs) - Math.max(ec.startMs, rc.startMs);
+        return overlap >= Math.min(250, Math.round(dur * 0.3));
+      });
+      return !overlapsExisting;
+    });
+  }
+
+  if (acceptedRescued.length === 0) {
+    return { cues: params.existingCues, addedCount: 0 };
+  }
+
+  const combined = [...keptExisting, ...acceptedRescued]
+    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+    .map((cue, idx) => ({ ...cue, id: idx + 1 }));
+
+  return {
+    cues: clampOverlappingCues(combined),
+    addedCount: acceptedRescued.length,
+  };
+}

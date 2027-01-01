@@ -244,3 +244,28 @@ export class ResegmentProjectDto {
   @IsString()
   model?: string;
 }
+
+export class AsrRangeDto {
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  startOffsetMs!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(100)
+  endOffsetMs?: number;
+
+  @IsOptional()
+  @IsIn(['fast', 'accurate', 'gemini'])
+  engine?: 'fast' | 'accurate' | 'gemini';
+
+  @IsOptional()
+  @IsIn(['merge', 'replace'])
+  mode?: 'merge' | 'replace';
+
+  @IsOptional()
+  @IsIn(SOURCE_LANGUAGES)
+  sourceLanguage?: SourceLanguage;
+}
