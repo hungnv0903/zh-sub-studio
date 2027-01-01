@@ -33,11 +33,19 @@ export interface GenAiJsonResponseFormat {
   schema: Record<string, unknown>;
 }
 
+export interface GenAiInteractionRequestOptions {
+  timeout_ms?: number;
+  retries?: { strategy: 'none' };
+}
+
 export interface GenAiInteractionRequest {
   model: string;
   system_instruction: string;
   input: string;
   store: false;
+  generation_config?: {
+    thinking_level?: 'minimal' | 'low' | 'medium' | 'high';
+  };
   response_format: GenAiJsonResponseFormat;
 }
 
@@ -47,7 +55,10 @@ export interface GenAiInteractionResponse {
 
 export interface GenAiInteractionsClient {
   interactions: {
-    create(request: GenAiInteractionRequest): Promise<GenAiInteractionResponse>;
+    create(
+      request: GenAiInteractionRequest,
+      options?: GenAiInteractionRequestOptions,
+    ): Promise<GenAiInteractionResponse>;
   };
 }
 
@@ -75,14 +86,23 @@ export function createDefaultGenAiClient(apiKey: string): GenAiInteractionsClien
   const sdkClient = new GoogleGenAI({ apiKey });
   return {
     interactions: {
-      create: async (request: GenAiInteractionRequest) => {
-        const interaction = await sdkClient.interactions.create({
-          model: request.model,
-          system_instruction: request.system_instruction,
-          input: request.input,
-          store: request.store,
-          response_format: request.response_format,
-        });
+      create: async (
+        request: GenAiInteractionRequest,
+        options?: GenAiInteractionRequestOptions,
+      ) => {
+        const interaction = await sdkClient.interactions.create(
+          {
+            model: request.model,
+            system_instruction: request.system_instruction,
+            input: request.input,
+            store: request.store,
+            ...(request.generation_config
+              ? { generation_config: request.generation_config }
+              : {}),
+            response_format: request.response_format,
+          },
+          options,
+        );
         return { output_text: interaction.output_text };
       },
     },

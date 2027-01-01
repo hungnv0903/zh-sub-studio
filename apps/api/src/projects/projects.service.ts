@@ -2,6 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -47,6 +48,8 @@ import {
 
 @Injectable()
 export class ProjectsService {
+  private readonly logger = new Logger(ProjectsService.name);
+
   constructor(
     @InjectModel(Project.name)
     private readonly projectModel: Model<ProjectDocument>,
@@ -156,6 +159,7 @@ export class ProjectsService {
     const targetLanguage = dto.targetLanguage ?? 'vi';
     const isSameLanguageCaption = targetLanguage === 'none';
 
+    const asrStartedAt = Date.now();
     let asrResult;
     try {
       asrResult = await this.asrService.transcribeAudio({
@@ -170,13 +174,15 @@ export class ProjectsService {
       const message = error instanceof Error ? error.message : 'ASR transcription failed.';
       throw new BadRequestException(message);
     }
+    const asrElapsedMs = Date.now() - asrStartedAt;
 
     if (asrResult.cues.length === 0) {
       throw new BadRequestException('No speech detected in audio track.');
     }
 
-    // Layer 3: AI Semantic Re-Segmentation using exact Whisper word-level timestamps
-    // (automatically falls back to Layer 2 smart lookback cues if no Gemini key or mismatch)
+    // Layer 3: Fast parallel AI Semantic Re-Segmentation using Flash-Lite & strict time budget
+    // (automatically fails fast to Layer 2 smart lookback cues if no key, 429 quota, or timeout)
+    const resegStartedAt = Date.now();
     const resegmented = await this.subtitleResegmenter.resegment({
       cues: asrResult.cues,
       words: asrResult.words,
@@ -185,7 +191,15 @@ export class ProjectsService {
           ? asrResult.detectedLanguage
           : sourceLanguage,
       apiKey: geminiApiKey,
+      perBlockTimeoutMs: 10_000,
+      totalTimeoutMs: 18_000,
+      maxRetries: 0,
+      concurrency: 3,
     });
+    const resegElapsedMs = Date.now() - resegStartedAt;
+    this.logger.log(
+      `createFromAudio pipeline: ASR=${asrElapsedMs}ms (${asrResult.provider}/${asrResult.model}, cues=${asrResult.cues.length}) + Resegment=${resegElapsedMs}ms (applied=${resegmented.applied}, finalCues=${resegmented.cues.length})`,
+    );
 
     const finalCues = isSameLanguageCaption
       ? resegmented.cues.map((cue) => ({ ...cue, vi: cue.zh }))
@@ -403,6 +417,10 @@ export class ProjectsService {
       sourceLanguage: project.sourceLanguage ?? 'zh',
       apiKey: byokApiKey,
       model: dto.model,
+      perBlockTimeoutMs: 15_000,
+      totalTimeoutMs: 60_000,
+      maxRetries: 0,
+      concurrency: 3,
     });
 
     if (!result.applied) {

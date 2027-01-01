@@ -565,19 +565,39 @@ export function SubtitleStudio() {
       });
 
       setAsrProgress(70);
-      setAsrStage('Đang tách lời (ASR) & ngắt câu thông minh bằng AI...');
-      const created = await apiClient.uploadFromAudio(
-        {
-          audioFile,
-          title: params.title,
-          preset: params.preset,
-          sourceLanguage: params.sourceLanguage,
-          targetLanguage: params.targetLanguage,
-          seriesId: params.seriesId,
-        },
-        byokKeys.groqApiKey,
-        byokKeys.geminiApiKey,
-      );
+      setAsrStage('Đang gửi âm thanh nhận diện giọng nói (Groq Whisper ASR)...');
+      const stageStartMs = Date.now();
+      const progressTimer = window.setInterval(() => {
+        const elapsedSec = (Date.now() - stageStartMs) / 1000;
+        if (elapsedSec < 3) {
+          setAsrProgress(74);
+          setAsrStage('Đang nhận diện giọng nói (Groq Whisper ASR)...');
+        } else if (elapsedSec < 7) {
+          setAsrProgress(80);
+          setAsrStage('Đang ngắt câu & thêm dấu câu thông minh bằng AI...');
+        } else {
+          setAsrProgress((prev) => (prev < 88 ? prev + 1 : 88));
+          setAsrStage('Đang hoàn thiện mốc thời gian phụ đề...');
+        }
+      }, 1500);
+
+      let created;
+      try {
+        created = await apiClient.uploadFromAudio(
+          {
+            audioFile,
+            title: params.title,
+            preset: params.preset,
+            sourceLanguage: params.sourceLanguage,
+            targetLanguage: params.targetLanguage,
+            seriesId: params.seriesId,
+          },
+          byokKeys.groqApiKey,
+          byokKeys.geminiApiKey,
+        );
+      } finally {
+        window.clearInterval(progressTimer);
+      }
 
       setVideoFilesByProject((prev) => ({
         ...prev,

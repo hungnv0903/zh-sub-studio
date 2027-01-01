@@ -1,8 +1,7 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   createDefaultGenAiClient,
-  DEFAULT_GEMINI_MODEL,
   GENAI_CLIENT_FACTORY,
   type GenAiClientFactory,
 } from '../subtitles/gemini-translator.service';
@@ -14,6 +13,10 @@ import {
   msToSrtTimestamp,
   type WhisperWord,
 } from './asr-normalizer';
+
+export const DEFAULT_RESEGMENT_MODEL = 'gemini-3.1-flash-lite';
+export const DEFAULT_RESEGMENT_CONCURRENCY = 3;
+export const DEFAULT_RESEGMENT_PER_BLOCK_TIMEOUT_MS = 12_000;
 
 export interface CharTimeSlot {
   char: string;
@@ -29,6 +32,9 @@ export interface ResegmentInput {
   model?: string;
   maxRetries?: number;
   retryBaseDelayMs?: number;
+  concurrency?: number;
+  perBlockTimeoutMs?: number;
+  totalTimeoutMs?: number;
 }
 
 export interface ResegmentResult {
@@ -315,8 +321,8 @@ function splitIntoResegmentBlocks(
   words: WhisperWord[] | undefined,
   isLatin: boolean,
 ): TimelineBlock[] {
-  const maxBlockChars = isLatin ? 1200 : 480;
-  const maxGapSplitMs = 1500;
+  const maxBlockChars = isLatin ? 2600 : 1200;
+  const maxGapSplitMs = 3500;
 
   if (words && words.length > 0) {
     const allSlots = buildCharTimelineFromWords(words);
@@ -329,8 +335,8 @@ function splitIntoResegmentBlocks(
     while (startIdx < allSlots.length) {
       let endIdx = Math.min(allSlots.length, startIdx + maxBlockChars);
       if (endIdx < allSlots.length) {
-        // Look back up to 120 chars for the widest silence gap or sentence punctuation
-        const searchStart = Math.max(startIdx + Math.floor(maxBlockChars * 0.5), endIdx - 120);
+        // Look back up to 240 chars for the widest silence gap or sentence punctuation
+        const searchStart = Math.max(startIdx + Math.floor(maxBlockChars * 0.5), endIdx - 240);
         let bestIdx = endIdx;
         let bestGap = -1;
         for (let i = searchStart; i < endIdx; i++) {
@@ -391,8 +397,32 @@ function splitIntoResegmentBlocks(
   return blocks;
 }
 
+function shouldTripCircuitBreaker(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null) {
+    const record = error as Record<string, unknown>;
+    const status =
+      typeof record.status === 'number'
+        ? record.status
+        : typeof record.statusCode === 'number'
+          ? record.statusCode
+          : typeof record.code === 'number'
+            ? record.code
+            : undefined;
+    if (status === 401 || status === 403 || status === 404 || status === 429) {
+      return true;
+    }
+  }
+  if (error instanceof Error) {
+    return /\b(429|401|403|404|rate limit|resource_exhausted|quota|api key|not found)\b/i.test(
+      error.message,
+    );
+  }
+  return false;
+}
+
 @Injectable()
 export class SubtitleResegmenterService {
+  private readonly logger = new Logger(SubtitleResegmenterService.name);
   private readonly clientFactory: GenAiClientFactory;
 
   constructor(
@@ -419,10 +449,12 @@ export class SubtitleResegmenterService {
       return { cues: input.cues, applied: false };
     }
 
+    // Use a dedicated fast/high-quota Flash-Lite model by default so sentence segmentation
+    // runs in ~1.5-3s and preserves the 20 RPD quota of GEMINI_MODEL (gemini-helium) for translation.
     const model =
       input.model?.trim() ||
-      this.configService.get<string>('GEMINI_MODEL')?.trim() ||
-      DEFAULT_GEMINI_MODEL;
+      this.configService.get<string>('GEMINI_RESEGMENT_MODEL')?.trim() ||
+      DEFAULT_RESEGMENT_MODEL;
 
     const sampleText = input.cues
       .slice(0, 10)
@@ -436,57 +468,117 @@ export class SubtitleResegmenterService {
 
     const client = this.clientFactory(apiKey);
     const systemInstruction = buildResegmentInstruction(input.sourceLanguage);
+    const perBlockTimeoutMs = Math.max(
+      1_000,
+      input.perBlockTimeoutMs ?? DEFAULT_RESEGMENT_PER_BLOCK_TIMEOUT_MS,
+    );
+    const startedAt = Date.now();
+    const deadline =
+      typeof input.totalTimeoutMs === 'number' && input.totalTimeoutMs > 0
+        ? startedAt + input.totalTimeoutMs
+        : null;
+    const concurrency = Math.min(
+      blocks.length,
+      Math.max(1, input.concurrency ?? DEFAULT_RESEGMENT_CONCURRENCY),
+    );
+    const maxRetries = input.maxRetries ?? 0;
+    const retryBaseDelayMs = input.retryBaseDelayMs ?? 1_000;
 
-    const outputCues: SubtitleCue[] = [];
-    let anyBlockApplied = false;
+    const blockResults: SubtitleCue[][] = new Array(blocks.length);
+    let nextBlockIdx = 0;
+    let appliedBlocks = 0;
+    let circuitTripped = false;
+    let circuitReason = '';
 
-    for (const block of blocks) {
-      const plainBlockText = block.slots
-        .map((s) => s.char)
-        .join('')
-        .replace(/\s+/g, ' ')
-        .trim();
+    const runWorker = async (): Promise<void> => {
+      while (true) {
+        const blockIdx = nextBlockIdx++;
+        if (blockIdx >= blocks.length) return;
 
-      if (!plainBlockText) {
-        outputCues.push(...block.fallbackCues);
-        continue;
-      }
-
-      try {
-        const response = await withExponentialBackoff(
-          () =>
-            client.interactions.create({
-              model,
-              system_instruction: systemInstruction,
-              input: plainBlockText,
-              store: false,
-              response_format: {
-                type: 'text',
-                mime_type: 'application/json',
-                schema: RESEGMENT_OUTPUT_SCHEMA,
-              },
-            }),
-          {
-            maxRetries: input.maxRetries ?? 1,
-            baseDelayMs: input.retryBaseDelayMs ?? 3_000,
-          },
-        );
-
-        const sentences = parseResegmentResponse(response.output_text);
-        const aligned = alignSentencesToCharTimeline(sentences, block.slots);
-        if (aligned && aligned.length > 0) {
-          outputCues.push(...aligned);
-          anyBlockApplied = true;
-        } else {
-          outputCues.push(...block.fallbackCues);
+        const block = blocks[blockIdx]!;
+        if (circuitTripped || (deadline !== null && Date.now() >= deadline)) {
+          blockResults[blockIdx] = block.fallbackCues;
+          continue;
         }
-      } catch {
-        // Non-fatal: gracefully retain Layer 2 smart-split cues for this block
-        outputCues.push(...block.fallbackCues);
+
+        const plainBlockText = block.slots
+          .map((s) => s.char)
+          .join('')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        if (!plainBlockText) {
+          blockResults[blockIdx] = block.fallbackCues;
+          continue;
+        }
+
+        const remainingBudgetMs =
+          deadline !== null ? Math.max(1_000, deadline - Date.now()) : perBlockTimeoutMs;
+        const effectiveTimeoutMs = Math.min(perBlockTimeoutMs, remainingBudgetMs);
+
+        try {
+          const response = await withExponentialBackoff(
+            () =>
+              client.interactions.create(
+                {
+                  model,
+                  system_instruction: systemInstruction,
+                  input: plainBlockText,
+                  store: false,
+                  generation_config: { thinking_level: 'minimal' },
+                  response_format: {
+                    type: 'text',
+                    mime_type: 'application/json',
+                    schema: RESEGMENT_OUTPUT_SCHEMA,
+                  },
+                },
+                {
+                  retries: { strategy: 'none' },
+                  timeout_ms: effectiveTimeoutMs,
+                },
+              ),
+            {
+              maxRetries,
+              baseDelayMs: retryBaseDelayMs,
+            },
+          );
+
+          const sentences = parseResegmentResponse(response.output_text);
+          const aligned = alignSentencesToCharTimeline(sentences, block.slots);
+          if (aligned && aligned.length > 0) {
+            blockResults[blockIdx] = aligned;
+            appliedBlocks++;
+          } else {
+            blockResults[blockIdx] = block.fallbackCues;
+          }
+        } catch (error: unknown) {
+          if (shouldTripCircuitBreaker(error)) {
+            circuitTripped = true;
+            circuitReason =
+              error instanceof Error ? error.message.slice(0, 120) : 'quota/auth error';
+          }
+          // Non-fatal: gracefully retain Layer 2 smart-split cues for this block
+          blockResults[blockIdx] = block.fallbackCues;
+        }
       }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+    const elapsedMs = Date.now() - startedAt;
+    if (circuitTripped) {
+      this.logger.warn(
+        `Resegment circuit-breaker tripped after ${elapsedMs}ms (${appliedBlocks}/${blocks.length} blocks, model=${model}): ${circuitReason}`,
+      );
+    } else {
+      this.logger.log(
+        `Resegment completed in ${elapsedMs}ms (${appliedBlocks}/${blocks.length} blocks, concurrency=${concurrency}, model=${model})`,
+      );
     }
 
-    if (!anyBlockApplied || outputCues.length === 0) {
+    const outputCues = blockResults.flatMap((c) => c ?? []);
+
+    if (appliedBlocks === 0 || outputCues.length === 0) {
       return { cues: input.cues, applied: false };
     }
 

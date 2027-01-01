@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -144,6 +144,9 @@ export function VideoFirstDropzone({
   // Unified global download engine (max 2 concurrent + merged disk/Studio intents + 1-file RAM cache)
   const downloadTasks = useDownloadQueueStore((s) => s.tasks);
   const projectLinks = useDownloadQueueStore((s) => s.projectLinks);
+  const hydrateDownloadHistory = useDownloadQueueStore(
+    (s) => s.hydrateFromStorage,
+  );
   const requestDownload = useDownloadQueueStore((s) => s.requestDownload);
   const cancelOpenStudio = useDownloadQueueStore((s) => s.cancelOpenStudio);
   const saveCachedTaskToDisk = useDownloadQueueStore(
@@ -151,10 +154,15 @@ export function VideoFirstDropzone({
   );
   const cancelDownloadTask = useDownloadQueueStore((s) => s.cancelTask);
   const retryDownloadTask = useDownloadQueueStore((s) => s.retryTask);
+  const redownloadTask = useDownloadQueueStore((s) => s.redownloadTask);
   const removeDownloadTask = useDownloadQueueStore((s) => s.removeTask);
   const clearFinishedDownloads = useDownloadQueueStore((s) => s.clearFinished);
   const getCachedQueueFile = useDownloadQueueStore((s) => s.getCachedFile);
   const linkProjectToVideo = useDownloadQueueStore((s) => s.linkProjectToVideo);
+
+  useEffect(() => {
+    hydrateDownloadHistory();
+  }, [hydrateDownloadHistory]);
 
   const existingProjectIdSet = useMemo(
     () => (existingProjectIds ? new Set(existingProjectIds) : null),
@@ -259,7 +267,8 @@ export function VideoFirstDropzone({
     cancelOpenStudio(taskId);
   };
 
-  const handleOpenCachedQueueTaskInStudio = async (task: {
+  const handleOpenQueueTaskInStudio = async (task: {
+    id: string;
     platform: SocialVideoPlatform;
     videoId: string;
     downloadUrl: string;
@@ -271,9 +280,19 @@ export function VideoFirstDropzone({
       return;
     }
     if (studioBusy) return;
-    const file = getCachedQueueFile(task.downloadUrl);
-    if (!file) return;
+    setSocialError(null);
+    const cachedFile = getCachedQueueFile(task.downloadUrl);
     try {
+      let file = cachedFile;
+      if (!file) {
+        const promise = redownloadTask(task.id, {
+          saveToDisk: false,
+          openStudio: true,
+        });
+        if (!promise) return;
+        setImportingStudioTaskId(task.id);
+        file = await promise;
+      }
       setVideoFile(file);
       const createdId = await onStartVideoPipeline({
         videoFile: file,
@@ -288,11 +307,14 @@ export function VideoFirstDropzone({
         linkProjectToVideo(task.platform, task.videoId, createdId);
       }
     } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setSocialError(
         err instanceof Error
           ? err.message
           : 'Không thể nạp video vào Studio.',
       );
+    } finally {
+      setImportingStudioTaskId(null);
     }
   };
 
@@ -305,8 +327,10 @@ export function VideoFirstDropzone({
       title: resolvedSocial.title,
       filename: resolvedSocial.filename,
       coverUrl: resolvedSocial.coverUrl,
+      qualityId: activeSocialQuality?.id,
       qualityLabel: activeSocialQuality?.label || 'MP4 HD',
       downloadUrl: activeSocialDownloadUrl,
+      sourceUrl: socialInput.trim() || undefined,
       expectedBytes: activeSocialQuality?.sizeBytes,
       saveToDisk: true,
       openStudio: false,
@@ -332,8 +356,10 @@ export function VideoFirstDropzone({
       title: resolvedSocial.title,
       filename: resolvedSocial.filename,
       coverUrl: resolvedSocial.coverUrl,
+      qualityId: activeSocialQuality?.id,
       qualityLabel: activeSocialQuality?.label || 'MP4 HD',
       downloadUrl: activeSocialDownloadUrl,
+      sourceUrl: socialInput.trim() || undefined,
       expectedBytes: activeSocialQuality?.sizeBytes,
       saveToDisk: false,
       openStudio: true,
@@ -901,8 +927,8 @@ export function VideoFirstDropzone({
                         </span>
                       </p>
                     ) : task.status === 'cancelled' ? (
-                      <p className="text-[11px] text-on-surface-variant">
-                        Đã hủy tải
+                      <p className="text-[11px] text-on-surface-variant truncate">
+                        {task.error || 'Đã hủy tải'}
                       </p>
                     ) : (
                       <p className="inline-flex items-center gap-1 text-[11px] text-coral truncate">
@@ -927,6 +953,22 @@ export function VideoFirstDropzone({
                         <Download className="h-3 w-3 text-primary" />
                         <span className="hidden sm:inline">Lưu MP4</span>
                       </button>
+                    ) : task.status === 'completed' && !task.hasCachedFile ? (
+                      <button
+                        type="button"
+                        title="Tải lại file MP4 về máy (tự làm mới link nếu đã hết hạn)"
+                        aria-label="Tải lại MP4"
+                        onClick={() => {
+                          void redownloadTask(task.id, {
+                            saveToDisk: true,
+                            openStudio: false,
+                          });
+                        }}
+                        className="h-7 px-2 rounded-full bg-surface-high text-[11px] font-medium text-on-surface hover:bg-surface-highest inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="h-3 w-3 text-primary" />
+                        <span className="hidden sm:inline">Tải lại</span>
+                      </button>
                     ) : null}
 
                     {(() => {
@@ -949,14 +991,18 @@ export function VideoFirstDropzone({
                           </button>
                         );
                       }
-                      if (task.status === 'completed' && task.hasCachedFile) {
+                      if (task.status === 'completed') {
                         return (
                           <button
                             type="button"
                             disabled={studioBusy}
-                            title="Đưa ngay video vừa tải vào Studio (0s, không tải lại)"
+                            title={
+                              task.hasCachedFile
+                                ? 'Đưa ngay video vừa tải vào Studio (0s, không tải lại)'
+                                : 'Tải lại nhanh và đưa video vào Studio tạo sub AI'
+                            }
                             onClick={() =>
-                              void handleOpenCachedQueueTaskInStudio(task)
+                              void handleOpenQueueTaskInStudio(task)
                             }
                             className="h-7 px-2.5 rounded-full bg-primary/15 border border-primary/40 text-[11px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-45 inline-flex items-center gap-1 cursor-pointer"
                           >
