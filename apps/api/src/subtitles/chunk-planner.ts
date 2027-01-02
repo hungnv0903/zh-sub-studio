@@ -114,3 +114,41 @@ export function mergeChunkTranslations(
 
   return { translated, missingIds };
 }
+
+/**
+ * Detects when an LLM collapsed consecutive subtitle lines into fewer outputs and shifted
+ * subsequent translations upward into earlier IDs (causing severe audio-subtitle desync).
+ * Signature: batch size >= 4 AND either >= 2 contiguous tail IDs are missing OR >= 15% (>= 2) lines dropped.
+ */
+export function isSuspectedIdShift(
+  expectedItems: TranslationPromptItem[],
+  modelOutputs: TranslatedOutputItem[],
+): boolean {
+  if (expectedItems.length < 4) {
+    return false;
+  }
+
+  const { translated, missingIds } = mergeChunkTranslations(
+    expectedItems,
+    modelOutputs,
+  );
+  if (missingIds.length < 2) {
+    return false;
+  }
+
+  let missingTailCount = 0;
+  for (let i = expectedItems.length - 1; i >= 0; i--) {
+    const id = expectedItems[i]!.id;
+    if (!translated.has(id)) {
+      missingTailCount++;
+    } else {
+      break;
+    }
+  }
+
+  if (missingTailCount >= 2) {
+    return true;
+  }
+
+  return missingIds.length / expectedItems.length >= 0.15;
+}

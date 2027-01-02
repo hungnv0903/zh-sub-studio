@@ -10,6 +10,7 @@ export interface WhisperWord {
   word?: string;
   start?: number;
   end?: number;
+  speaker?: string;
 }
 
 export interface SmartSegmentOptions {
@@ -38,6 +39,7 @@ interface BufferedToken {
   text: string;
   startMs: number;
   endMs: number;
+  speaker?: string;
 }
 
 export function msToSrtTimestamp(ms: number): string {
@@ -337,6 +339,127 @@ function findBestLookbackSplit(
   return fallbackIndex !== -1 ? fallbackIndex : tokens.length - 1;
 }
 
+/**
+ * Trims abnormally stretched Whisper word timestamps caused by leading or trailing silence/BGM.
+ * Prevents subtitles from appearing seconds before a character opens their mouth
+ * or lingering on screen long after they finished speaking.
+ */
+export function sanitizeWhisperWords(
+  words: WhisperWord[],
+  isLatin: boolean,
+): WhisperWord[] {
+  const valid = words
+    .filter((w) => typeof w.word === 'string' && w.word.trim().length > 0)
+    .map((w) => {
+      const start = Math.max(0, w.start ?? 0);
+      const end = Math.max(start, w.end ?? start);
+      return {
+        word: w.word ?? '',
+        start,
+        end,
+        ...(w.speaker ? { speaker: w.speaker } : {}),
+      };
+    });
+
+  for (let i = 0; i < valid.length; i++) {
+    const curr = valid[i]!;
+    const cleanLen = Math.max(
+      1,
+      curr.word.replace(/[\p{P}\p{S}\s]/gu, '').length,
+    );
+    const maxWordSec = isLatin
+      ? Math.max(1.2, cleanLen * 0.25)
+      : Math.max(1.2, cleanLen * 0.45);
+    const dur = curr.end - curr.start;
+
+    if (dur <= maxWordSec) {
+      continue;
+    }
+
+    const prev = i > 0 ? valid[i - 1]! : null;
+    const next = i + 1 < valid.length ? valid[i + 1]! : null;
+    const gapBefore = prev ? curr.start - prev.end : Infinity;
+    const gapAfter = next ? next.start - curr.end : Infinity;
+
+    if (next && gapAfter < 0.2 && gapBefore >= 0.25) {
+      // Whisper pulled leading silence onto the opening word -> snap start forward near end
+      curr.start = Math.max(curr.start, curr.end - maxWordSec);
+    } else {
+      // Whisper stretched trailing silence onto the closing word -> trim end back near start
+      curr.end = Math.min(curr.end, curr.start + maxWordSec);
+    }
+  }
+
+  return valid;
+}
+
+const CJK_SENTENCE_SPLIT_REGEX = /[^。！？；!?;]+[。！？；!?;]+|[^。！？；!?;]+/g;
+const LATIN_SENTENCE_SPLIT_REGEX = /[^!?;]+[!?;]+|[^!?;]+/g;
+
+/**
+ * Splits multi-sentence phrase tokens (e.g. TinyASR or Whisper returning
+ * "还不束手就擒？你方才叫俺什么？" inside a single word span) at internal sentence
+ * terminators (。！？!?) with proportional timestamps so back-to-back character turns
+ * become distinct subtitle cues instead of getting merged together.
+ */
+export function expandMultiSentenceWords(
+  words: WhisperWord[],
+  isLatin: boolean,
+): WhisperWord[] {
+  const expanded: WhisperWord[] = [];
+
+  for (const item of words) {
+    const raw = (item.word ?? '').trim();
+    if (!raw) continue;
+
+    let parts: string[];
+    if (isLatin) {
+      // Split on !/?/; or sentence period followed by space + uppercase letter (avoiding "Mr. Smith" / "3.5")
+      const byBang = raw.match(LATIN_SENTENCE_SPLIT_REGEX) ?? [raw];
+      parts = byBang.flatMap((seg) =>
+        seg
+          .split(/(?<=(?:^|[^A-Z0-9])[a-z]{2,}\.)\s+(?=[A-ZÀ-Ỹ])/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0),
+      );
+    } else {
+      parts = (raw.match(CJK_SENTENCE_SPLIT_REGEX) ?? [raw])
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+    }
+
+    if (parts.length <= 1) {
+      expanded.push(item);
+      continue;
+    }
+
+    const start = Math.max(0, item.start ?? 0);
+    const end = Math.max(start + 0.1, item.end ?? start);
+    const dur = end - start;
+    const weights = parts.map((p) =>
+      Math.max(1, p.replace(/[\p{P}\p{S}\s]/gu, '').length),
+    );
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+    let cursor = start;
+    for (let i = 0; i < parts.length; i++) {
+      const isLast = i === parts.length - 1;
+      const partEnd = isLast
+        ? end
+        : Math.min(end, cursor + (dur * weights[i]!) / totalWeight);
+      expanded.push({
+        word: parts[i]!,
+        start: cursor,
+        end: Math.max(cursor + 0.05, partEnd),
+        ...(item.speaker ? { speaker: item.speaker } : {}),
+      });
+      cursor = partEnd;
+    }
+  }
+
+  return expanded;
+}
+
 export function normalizeWhisperWords(
   words: WhisperWord[],
   options: SmartSegmentOptions = {},
@@ -346,6 +469,10 @@ export function normalizeWhisperWords(
     .map((w) => w.word ?? '')
     .join('');
   const isLatin = isLatinLanguageHint(options.language, sampleText);
+  const sanitizedWords = expandMultiSentenceWords(
+    sanitizeWhisperWords(words, isLatin),
+    isLatin,
+  );
 
   const softMaxChars =
     options.maxChars ??
@@ -389,18 +516,27 @@ export function normalizeWhisperWords(
     buffer = buffer.slice(splitIdx);
   };
 
-  for (const item of words) {
+  for (const item of sanitizedWords) {
     const rawPiece = item.word ?? '';
     if (!rawPiece.trim()) continue;
 
     const startMs = Math.max(0, Math.round((item.start ?? 0) * 1000));
     const endMs = Math.max(startMs, Math.round((item.end ?? 0) * 1000));
-    const token: BufferedToken = { text: rawPiece, startMs, endMs };
+    const token: BufferedToken = {
+      text: rawPiece,
+      startMs,
+      endMs,
+      ...(item.speaker ? { speaker: item.speaker } : {}),
+    };
 
     if (buffer.length > 0) {
-      const prevEnd = buffer[buffer.length - 1]!.endMs;
-      const gapMs = startMs - prevEnd;
-      if (gapMs >= pauseSplitMs) {
+      const prev = buffer[buffer.length - 1]!;
+      const speakerChanged =
+        Boolean(prev.speaker) &&
+        Boolean(token.speaker) &&
+        prev.speaker !== token.speaker;
+      const gapMs = startMs - prev.endMs;
+      if (speakerChanged || gapMs >= pauseSplitMs) {
         flushAll();
       }
     }
@@ -513,20 +649,24 @@ export function reconcileWordsAndSegments(
   words: WhisperWord[],
   segments: WhisperSegment[],
   options: SmartSegmentOptions = {},
-): { cues: SubtitleCue[]; recoveredFromSegments: boolean } {
-  const hasWords = Array.isArray(words) && words.length > 0;
+): { cues: SubtitleCue[]; words: WhisperWord[]; recoveredFromSegments: boolean } {
+  const validWords = Array.isArray(words)
+    ? words.filter((w) => typeof w.word === 'string' && w.word.trim().length > 0)
+    : [];
+  const hasWords = validWords.length > 0;
   const hasSegments = Array.isArray(segments) && segments.length > 0;
 
   if (!hasWords) {
     return {
       cues: hasSegments ? normalizeWhisperSegments(segments, options) : [],
+      words: [],
       recoveredFromSegments: false,
     };
   }
 
-  const wordCues = normalizeWhisperWords(words, options);
+  const wordCues = normalizeWhisperWords(validWords, options);
   if (!hasSegments) {
-    return { cues: wordCues, recoveredFromSegments: false };
+    return { cues: wordCues, words: validWords, recoveredFromSegments: false };
   }
 
   const missingSegments: WhisperSegment[] = [];
@@ -548,20 +688,30 @@ export function reconcileWordsAndSegments(
   }
 
   if (missingSegments.length === 0) {
-    return { cues: wordCues, recoveredFromSegments: false };
+    return { cues: wordCues, words: validWords, recoveredFromSegments: false };
   }
 
   const recoveredCues = normalizeWhisperSegments(missingSegments, options);
   if (recoveredCues.length === 0) {
-    return { cues: wordCues, recoveredFromSegments: false };
+    return { cues: wordCues, words: validWords, recoveredFromSegments: false };
   }
 
   const merged = [...wordCues, ...recoveredCues]
     .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
     .map((cue, idx) => ({ ...cue, id: idx + 1 }));
 
+  const recoveredWords: WhisperWord[] = recoveredCues.map((cue) => ({
+    word: cue.zh,
+    start: cue.startMs / 1000,
+    end: cue.endMs / 1000,
+  }));
+  const mergedWords = [...validWords, ...recoveredWords].sort(
+    (a, b) => (a.start ?? 0) - (b.start ?? 0) || (a.end ?? 0) - (b.end ?? 0),
+  );
+
   return {
     cues: clampOverlappingCues(merged),
+    words: mergedWords,
     recoveredFromSegments: true,
   };
 }
@@ -653,4 +803,166 @@ export function mergeRangeCues(params: MergeRangeCuesParams): {
     cues: clampOverlappingCues(combined),
     addedCount: acceptedRescued.length,
   };
+}
+
+const DEFAULT_TINYASR_PAUSE_SPLIT_MS = 700;
+const FRAGMENT_MERGE_MAX_GAP_MS = 850;
+const FRAGMENT_MERGE_MAX_DURATION_MS = 4800;
+
+function cleanFragmentLength(text: string): number {
+  return text.replace(/[\p{P}\p{S}\s]/gu, '').length;
+}
+
+/**
+ * Merges orphaned ultra-short subtitle fragments (e.g. 1-3 CJK chars like "罪。", "10万，",
+ * "这点酒", "俺老孙") into their immediately adjacent cue when separated only by a short
+ * breath pause (<= 850ms) and still within readable length/duration limits.
+ */
+export function mergeTinyFragments(
+  cues: SubtitleCue[],
+  isLatin: boolean,
+): SubtitleCue[] {
+  if (cues.length <= 1) return cues;
+
+  const tinyMaxCleanLen = isLatin ? 8 : 3;
+  const shortClauseMaxCleanLen = isLatin ? 16 : 6;
+  const softCombinedChars = isLatin
+    ? DEFAULT_LATIN_MAX_CUE_CHARS
+    : DEFAULT_MAX_CUE_CHARS;
+  const maxCombinedChars = isLatin
+    ? DEFAULT_LATIN_HARD_MAX_CUE_CHARS + 2
+    : DEFAULT_HARD_MAX_CUE_CHARS + 2;
+
+  const joinText = (a: string, b: string) =>
+    isLatin ? `${a.trim()} ${b.trim()}`.replace(/\s+/g, ' ').trim() : `${a.trim()}${b.trim()}`;
+
+  let current = cues.map((c) => ({ ...c }));
+
+  for (let pass = 0; pass < 2; pass++) {
+    let changed = false;
+
+    // Pass A: Attach trailing tiny fragment backward onto unfinished previous cue
+    const afterBackward: SubtitleCue[] = [];
+    for (const cue of current) {
+      const prev = afterBackward[afterBackward.length - 1];
+      const isTiny = cleanFragmentLength(cue.zh) <= tinyMaxCleanLen;
+      if (
+        prev &&
+        isTiny &&
+        !SENTENCE_END_REGEX.test(prev.zh.trim()) &&
+        cue.startMs - prev.endMs <= FRAGMENT_MERGE_MAX_GAP_MS
+      ) {
+        const mergedZh = joinText(prev.zh, cue.zh);
+        const mergedDur = cue.endMs - prev.startMs;
+        if (
+          mergedZh.length <= maxCombinedChars &&
+          mergedDur <= FRAGMENT_MERGE_MAX_DURATION_MS
+        ) {
+          prev.zh = mergedZh;
+          prev.endMs = Math.max(prev.endMs, cue.endMs);
+          prev.endTime = msToSrtTimestamp(prev.endMs);
+          changed = true;
+          continue;
+        }
+      }
+      afterBackward.push(cue);
+    }
+
+    // Pass B: Attach leading unfinished tiny fragment (or short dangling half-clause) forward onto next cue
+    const afterForward: SubtitleCue[] = [];
+    for (let i = 0; i < afterBackward.length; i++) {
+      const cue = afterBackward[i]!;
+      const next = afterBackward[i + 1];
+      const cleanLen = cleanFragmentLength(cue.zh);
+      const isTiny = cleanLen <= tinyMaxCleanLen;
+      const isShortUnfinished = cleanLen <= shortClauseMaxCleanLen;
+      if (
+        next &&
+        isShortUnfinished &&
+        !SENTENCE_END_REGEX.test(cue.zh.trim()) &&
+        next.startMs - cue.endMs <= FRAGMENT_MERGE_MAX_GAP_MS
+      ) {
+        const mergedZh = joinText(cue.zh, next.zh);
+        const mergedDur = next.endMs - cue.startMs;
+        const maxCharsAllowed = isTiny ? maxCombinedChars : softCombinedChars;
+        const maxDurAllowed = isTiny
+          ? FRAGMENT_MERGE_MAX_DURATION_MS
+          : DEFAULT_MAX_CUE_DURATION_MS;
+        if (
+          mergedZh.length <= maxCharsAllowed &&
+          mergedDur <= maxDurAllowed
+        ) {
+          next.zh = mergedZh;
+          next.startMs = Math.min(cue.startMs, next.startMs);
+          next.startTime = msToSrtTimestamp(next.startMs);
+          changed = true;
+          continue;
+        }
+      }
+      afterForward.push(cue);
+    }
+
+    current = afterForward;
+    if (!changed) break;
+  }
+
+  return clampOverlappingCues(
+    current.map((cue, idx) => ({
+      ...cue,
+      id: idx + 1,
+    })),
+  );
+}
+
+/**
+ * Normalizes client-side ASR word timestamps (e.g. TinyASR running locally in browser WASM)
+ * into clean, non-overlapping SubtitleCue[] without uploading audio or requiring cloud ASR keys.
+ */
+export function normalizeClientTranscriptWords(
+  rawWords: WhisperWord[],
+  options: SmartSegmentOptions & { sameLanguageCaption?: boolean } = {},
+): { cues: SubtitleCue[]; words: WhisperWord[] } {
+  const words: WhisperWord[] = [];
+  for (const item of rawWords) {
+    const text = typeof item.word === 'string' ? item.word : '';
+    if (!text.trim()) continue;
+    const start = Number.isFinite(item.start) ? Math.max(0, item.start!) : 0;
+    const rawEnd = Number.isFinite(item.end) ? item.end! : start;
+    const end = Math.max(start, rawEnd);
+    words.push({
+      word: text,
+      start,
+      end,
+      ...(item.speaker ? { speaker: item.speaker } : {}),
+    });
+  }
+
+  if (words.length === 0) {
+    return { cues: [], words: [] };
+  }
+
+  words.sort((a, b) => (a.start ?? 0) - (b.start ?? 0) || (a.end ?? 0) - (b.end ?? 0));
+
+  const sampleText = words
+    .slice(0, 30)
+    .map((w) => w.word ?? '')
+    .join('');
+  const isLatin = isLatinLanguageHint(options.language, sampleText);
+
+  const baseCues = normalizeWhisperWords(words, {
+    maxChars: options.maxChars,
+    hardMaxChars: options.hardMaxChars,
+    maxDurationMs: options.maxDurationMs,
+    // TinyASR emits tight word-level timestamps; 700ms avoids splitting mid-sentence breath pauses
+    pauseSplitMs: options.pauseSplitMs ?? DEFAULT_TINYASR_PAUSE_SPLIT_MS,
+    language: options.language,
+  });
+
+  const mergedCues = mergeTinyFragments(baseCues, isLatin);
+
+  const cues = options.sameLanguageCaption
+    ? mergedCues.map((cue) => ({ ...cue, vi: cue.zh }))
+    : mergedCues;
+
+  return { cues, words };
 }

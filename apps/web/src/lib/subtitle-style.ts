@@ -241,6 +241,31 @@ export const DEFAULT_DUBBING_CONFIG: DubbingConfig = {
   audioMode: 'ducking',
 };
 
+export function resolveDubbingLocaleForProject(
+  sourceLanguage?: string,
+  targetLanguage?: string,
+): 'vi-VN' | 'en-US' | 'all' {
+  if (targetLanguage === 'en-US') return 'en-US';
+  if (targetLanguage === 'vi') return 'vi-VN';
+  if (targetLanguage === 'none') {
+    if (sourceLanguage === 'en') return 'en-US';
+    if (sourceLanguage === 'vi') return 'vi-VN';
+    return 'all';
+  }
+  return 'vi-VN';
+}
+
+export function getVoicesForProject(
+  sourceLanguage?: string,
+  targetLanguage?: string,
+): DubbingVoicePreset[] {
+  const locale = resolveDubbingLocaleForProject(sourceLanguage, targetLanguage);
+  if (locale === 'all') {
+    return DUBBING_VOICE_PRESETS;
+  }
+  return DUBBING_VOICE_PRESETS.filter((v) => v.locale === locale);
+}
+
 export interface SubtitleStylePreset {
   id: string;
   label: string;

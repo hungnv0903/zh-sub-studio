@@ -38,9 +38,11 @@ import {
   setUnauthorizedHandler,
 } from '@/lib/api-client';
 import {
+  extractAudioSlicesFromAudio,
   extractCompressedAudio,
-  extractCompressedAudioRange,
 } from '@/lib/audio-extractor';
+import { detectSpeechGapsFromAudioFile } from '@/lib/audio-gap-detector';
+import { transcribeVideoWithTinyAsr } from '@/lib/tinyasr-client';
 import {
   clearAuthSession,
   readAuthSession,
@@ -127,6 +129,7 @@ function clearCuesDraft(projectId: string): void {
 }
 import {
   formatProjectLanguageBadge,
+  type AsrEngineMode,
   type AuthResponse,
   type AuthUser,
   type GlossaryEntry,
@@ -237,6 +240,7 @@ export function SubtitleStudio() {
   const dirtyCueIdsRef = useRef<Set<number>>(new Set());
   const fullReplaceDirtyRef = useRef(false);
   const activeCuesRef = useRef<SubtitleCue[]>([]);
+  const activeProjectIdRef = useRef<string | null>(null);
   const [dirtyCount, setDirtyCount] = useState(0);
   const [savingCues, setSavingCues] = useState(false);
   const [resegmentingCues, setResegmentingCues] = useState(false);
@@ -551,92 +555,186 @@ export function SubtitleStudio() {
     preset: TranslationPresetId;
     sourceLanguage: SourceLanguage;
     targetLanguage: TargetLanguage;
+    asrEngine?: AsrEngineMode;
     seriesId?: string;
     autoTranslate: boolean;
   }): Promise<string | undefined> => {
+    const effectiveEngine: AsrEngineMode = params.asrEngine ?? 'tinyasr';
+    const engineLabel =
+      effectiveEngine === 'gemini'
+        ? 'Gemini Audio (gemini-transcribe-1)'
+        : effectiveEngine === 'fast'
+          ? 'Groq Whisper Turbo'
+          : effectiveEngine === 'tinyasr'
+            ? 'TinyASR WASM (Cục bộ)'
+            : 'Groq Whisper Large v3';
+
     setAsrProcessing(true);
     setAsrError(null);
     setAsrProgress(5);
-    setAsrStage('Chuẩn bị tách âm thanh từ video cục bộ...');
+    setAsrStage(
+      effectiveEngine === 'tinyasr'
+        ? 'Chuẩn bị nhận diện cục bộ bằng TinyASR WASM...'
+        : 'Chuẩn bị tách âm thanh từ video cục bộ...',
+    );
     try {
-      const audioFile = await extractCompressedAudio({
-        videoFile: params.videoFile,
-        onProgress: (pct, stage) => {
-          setAsrProgress(Math.round(pct * 0.6));
-          setAsrStage(stage);
-        },
-      });
+      let created: ProjectDetail;
+      let rescuedCuesCount = 0;
+      let rescuedGapsCount = 0;
+      let localAsrSuffix = '';
 
-      setAsrProgress(70);
-      setAsrStage('Đang gửi âm thanh nhận diện giọng nói (Groq Whisper ASR)...');
-      const stageStartMs = Date.now();
-      const progressTimer = window.setInterval(() => {
-        const elapsedSec = (Date.now() - stageStartMs) / 1000;
-        if (elapsedSec < 3) {
-          setAsrProgress(74);
-          setAsrStage('Đang nhận diện giọng nói (Groq Whisper ASR)...');
-        } else if (elapsedSec < 7) {
-          setAsrProgress(80);
-          setAsrStage('Đang ngắt câu & thêm dấu câu thông minh bằng AI...');
-        } else {
-          setAsrProgress((prev) => (prev < 88 ? prev + 1 : 88));
-          setAsrStage('Đang hoàn thiện mốc thời gian phụ đề...');
-        }
-      }, 1500);
+      if (effectiveEngine === 'tinyasr') {
+        // Option 4: 100% client-side TinyASR (Telegram) — 0 audio bytes uploaded, 0 Groq/Gemini ASR quota spent
+        const tinyResult = await transcribeVideoWithTinyAsr({
+          videoFile: params.videoFile,
+          sourceLanguage: params.sourceLanguage,
+          onProgress: (pct, stage) => {
+            setAsrProgress(pct);
+            setAsrStage(stage);
+          },
+        });
 
-      let created;
-      try {
-        created = await apiClient.uploadFromAudio(
+        setAsrProgress(90);
+        setAsrStage('Đang chuẩn hóa mốc thời gian & lưu dự án...');
+        created = await apiClient.createFromTranscript(
           {
-            audioFile,
             title: params.title,
+            originalFilename: params.videoFile.name,
             preset: params.preset,
             sourceLanguage: params.sourceLanguage,
             targetLanguage: params.targetLanguage,
+            detectedLanguage: tinyResult.detectedLanguage,
             seriesId: params.seriesId,
+            runResegment: false,
+            words: tinyResult.words,
           },
-          byokKeys.groqApiKey,
           byokKeys.geminiApiKey,
         );
-      } finally {
-        window.clearInterval(progressTimer);
-      }
+        const speedTag =
+          tinyResult.rtf > 0 ? ` · ${(1 / tinyResult.rtf).toFixed(0)}× realtime` : '';
+        localAsrSuffix = ` · TinyASR cục bộ${speedTag}`;
+      } else {
+        const audioFile = await extractCompressedAudio({
+          videoFile: params.videoFile,
+          onProgress: (pct, stage) => {
+            setAsrProgress(Math.round(pct * 0.55));
+            setAsrStage(stage);
+          },
+        });
 
-      // Layer 3: Automatic Intro Gap Rescue when Whisper skips opening narration/voiceover (>= 4s gap)
-      let introRescuedCount = 0;
-      const firstCueStartMs = created.cues[0]?.startMs ?? 0;
-      if (created.cues.length > 0 && firstCueStartMs >= 4_000) {
-        const introEndSec = Math.min(90, Math.max(5, firstCueStartMs / 1000 + 0.4));
-        setAsrProgress(86);
-        setAsrStage(
-          `Phát hiện đoạn mở đầu (00:00–${Math.round(introEndSec)}s) chưa có sub — đang quét bù giọng nói...`,
-        );
+        setAsrProgress(62);
+        setAsrStage(`Đang gửi âm thanh nhận diện giọng nói (${engineLabel})...`);
+        const stageStartMs = Date.now();
+        const progressTimer = window.setInterval(() => {
+          const elapsedSec = (Date.now() - stageStartMs) / 1000;
+          if (elapsedSec < 4) {
+            setAsrProgress(66);
+            setAsrStage(`Đang nhận diện giọng nói (${engineLabel})...`);
+          } else if (elapsedSec < 9) {
+            setAsrProgress(72);
+            setAsrStage('Đang ngắt câu & thêm dấu câu thông minh bằng AI...');
+          } else {
+            setAsrProgress((prev) => (prev < 78 ? prev + 1 : 78));
+            setAsrStage('Đang hoàn thiện mốc thời gian phụ đề...');
+          }
+        }, 1500);
+
         try {
-          const introAudio = await extractCompressedAudioRange({
-            videoFile: params.videoFile,
-            startSec: 0,
-            endSec: introEndSec,
-            vocalBoost: true,
-          });
-          const rescued = await apiClient.rescueAudioRange(
-            created._id,
+          created = await apiClient.uploadFromAudio(
             {
-              audioFile: introAudio,
-              startOffsetMs: 0,
-              endOffsetMs: Math.round(introEndSec * 1000),
-              engine: 'accurate',
-              mode: 'merge',
+              audioFile,
+              title: params.title,
+              preset: params.preset,
               sourceLanguage: params.sourceLanguage,
+              targetLanguage: params.targetLanguage,
+              asrEngine: effectiveEngine,
+              seriesId: params.seriesId,
             },
             byokKeys.groqApiKey,
             byokKeys.geminiApiKey,
           );
-          if (rescued.addedCount > 0) {
-            created = rescued.project;
-            introRescuedCount = rescued.addedCount;
+        } finally {
+          window.clearInterval(progressTimer);
+        }
+
+        // Smart Multi-Gap Energy Rescue (Method A):
+        // Analyze the already-extracted MP3 client-side (<200ms) to detect EVERY uncovered
+        // gap >= 4s (intro, mid-video, outro) with audible speech energy, then rescue with Gemini Audio.
+        if (effectiveEngine !== 'gemini' && created.cues.length > 0) {
+          setAsrProgress(80);
+          setAsrStage('Đang quét sóng âm tìm câu thoại bị sót giữa video...');
+          try {
+            const speechGaps = await detectSpeechGapsFromAudioFile(
+              audioFile,
+              created.cues,
+              {
+                minGapMs: 4_000,
+                maxGaps: 5,
+                maxSliceMs: 45_000,
+              },
+            );
+
+            if (speechGaps.length > 0) {
+              setAsrProgress(82);
+              setAsrStage(
+                `Phát hiện ${speechGaps.length} đoạn có giọng nói nghi bị sót — đang cắt âm thanh...`,
+              );
+              const slicedFiles = await extractAudioSlicesFromAudio({
+                audioFile,
+                slices: speechGaps.map((g) => ({
+                  startSec: g.startMs / 1000,
+                  endSec: g.endMs / 1000,
+                })),
+                vocalBoost: false,
+              });
+
+              for (let i = 0; i < speechGaps.length; i++) {
+                const gap = speechGaps[i]!;
+                const sliceFile = slicedFiles[i];
+                if (!sliceFile) continue;
+
+                const mm = Math.floor(gap.startMs / 60_000);
+                const ss = Math.floor((gap.startMs % 60_000) / 1000);
+                const startLabel = `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+                setAsrProgress(
+                  83 + Math.round(((i + 0.5) / speechGaps.length) * 8),
+                );
+                setAsrStage(
+                  `Đang quét bù Gemini Audio đoạn ${i + 1}/${speechGaps.length} (từ ${startLabel})...`,
+                );
+
+                try {
+                  const rescued = await apiClient.rescueAudioRange(
+                    created._id,
+                    {
+                      audioFile: sliceFile,
+                      startOffsetMs: gap.startMs,
+                      endOffsetMs: gap.endMs,
+                      engine: 'gemini',
+                      mode: 'merge',
+                      sourceLanguage: params.sourceLanguage,
+                    },
+                    byokKeys.groqApiKey,
+                    byokKeys.geminiApiKey,
+                  );
+                  if (rescued.addedCount > 0) {
+                    created = rescued.project;
+                    rescuedCuesCount += rescued.addedCount;
+                    rescuedGapsCount += 1;
+                  }
+                } catch (gapErr: unknown) {
+                  const msg =
+                    gapErr instanceof Error ? gapErr.message : String(gapErr);
+                  // Stop rescuing remaining gaps cleanly if Gemini hits quota/auth limit
+                  if (/\b(429|401|403|quota|rate limit|api key)\b/i.test(msg)) {
+                    break;
+                  }
+                }
+              }
+            }
+          } catch {
+            // Non-fatal: retain primary ASR cues cleanly
           }
-        } catch {
-          // Non-fatal: intro may genuinely be pure music/silence without voiceover
         }
       }
 
@@ -652,12 +750,14 @@ export function SubtitleStudio() {
       setActiveProject(created);
       setShowVideoHome(false);
 
-      const introSuffix =
-        introRescuedCount > 0 ? ` · đã quét bù +${introRescuedCount} câu đoạn đầu` : '';
+      const rescueSuffix =
+        rescuedCuesCount > 0
+          ? ` · tự quét bù +${rescuedCuesCount} câu từ ${rescuedGapsCount} đoạn bị sót`
+          : localAsrSuffix;
 
       if (params.targetLanguage === 'none') {
         setNotice(
-          `Đã tạo phụ đề gốc thông minh (${created.cues.length} dòng${introSuffix} · ${formatProjectLanguageBadge(created.sourceLanguage, created.targetLanguage)}). Sẵn sàng chỉnh sửa & xuất MP4!`,
+          `Đã tạo phụ đề gốc thông minh (${created.cues.length} dòng${rescueSuffix} · ${formatProjectLanguageBadge(created.sourceLanguage, created.targetLanguage)}). Sẵn sàng chỉnh sửa & xuất MP4!`,
         );
       } else if (params.autoTranslate) {
         setAsrProgress(92);
@@ -679,16 +779,16 @@ export function SubtitleStudio() {
             status: 'queued',
           });
           setNotice(
-            `Đã tạo sub gốc (${created.cues.length} dòng${introSuffix}) và xếp hàng dịch tự động.`,
+            `Đã tạo sub gốc (${created.cues.length} dòng${rescueSuffix}) và xếp hàng dịch tự động.`,
           );
         } catch (transErr: unknown) {
           setNotice(
-            `Đã tạo sub gốc (${created.cues.length} dòng${introSuffix}). Chưa tự dịch được: ${transErr instanceof Error ? transErr.message : 'thiếu Gemini key'}`,
+            `Đã tạo sub gốc (${created.cues.length} dòng${rescueSuffix}). Chưa tự dịch được: ${transErr instanceof Error ? transErr.message : 'thiếu Gemini key'}`,
           );
         }
       } else {
         setNotice(
-          `Đã tách sub gốc (${created.cues.length} dòng). Hãy duyệt Từ điển trước khi bấm Dịch AI.`,
+          `Đã tách sub gốc (${created.cues.length} dòng${rescueSuffix}). Hãy duyệt Từ điển trước khi bấm Dịch AI.`,
         );
       }
 
@@ -739,18 +839,16 @@ export function SubtitleStudio() {
     useDownloadQueueStore.getState().unlinkProject(id);
     useDubbingManagerStore.getState().clearProjectJob(id);
     void deleteLocalVideoForProject(id);
-    setProjects((prev) => {
-      const next = prev.filter((p) => p._id !== id);
-      if (selectedId === id) {
-        const fallbackId = next[0]?._id ?? null;
-        setSelectedId(fallbackId);
-        writeActiveProjectId(fallbackId);
-        if (!fallbackId) {
-          setActiveProject(null);
-        }
+    const nextProjects = projects.filter((p) => p._id !== id);
+    setProjects(nextProjects);
+    if (selectedId === id) {
+      const fallbackId = nextProjects[0]?._id ?? null;
+      setSelectedId(fallbackId);
+      writeActiveProjectId(fallbackId);
+      if (!fallbackId) {
+        setActiveProject(null);
       }
-      return next;
-    });
+    }
     setNotice('Đã xóa dự án.');
   };
 
@@ -763,32 +861,35 @@ export function SubtitleStudio() {
 
   useEffect(() => {
     activeCuesRef.current = activeProject?.cues ?? [];
-  }, [activeProject?.cues]);
+    activeProjectIdRef.current = activeProject?._id ?? null;
+  }, [activeProject]);
 
   const handleChangeVi = useCallback((cueId: number, value: string) => {
+    const projectId = activeProjectIdRef.current;
     const beforeCues = activeCuesRef.current;
+    if (!projectId || beforeCues.length === 0) return;
+
+    const nextCues = beforeCues.map((cue) =>
+      cue.id === cueId ? { ...cue, vi: value } : cue,
+    );
+    activeCuesRef.current = nextCues;
     dirtyCueIdsRef.current.add(cueId);
+
+    useStudioHistoryStore.getState().recordCuesChange({
+      before: beforeCues,
+      after: nextCues,
+      label: `Sửa phụ đề #${cueId}`,
+      mergeKey: `cue-text-${cueId}`,
+    });
+    writeCuesDraft(projectId, {
+      cues: nextCues,
+      dirtyIds: Array.from(dirtyCueIdsRef.current),
+      fullReplace: fullReplaceDirtyRef.current,
+    });
+
     setDirtyCount(dirtyCueIdsRef.current.size);
     setHasSavedCurrent(false);
-    setActiveProject((prev) => {
-      if (!prev) return prev;
-      const nextCues = prev.cues.map((cue) =>
-        cue.id === cueId ? { ...cue, vi: value } : cue,
-      );
-      activeCuesRef.current = nextCues;
-      useStudioHistoryStore.getState().recordCuesChange({
-        before: beforeCues.length > 0 ? beforeCues : prev.cues,
-        after: nextCues,
-        label: `Sửa phụ đề #${cueId}`,
-        mergeKey: `cue-text-${cueId}`,
-      });
-      writeCuesDraft(prev._id, {
-        cues: nextCues,
-        dirtyIds: Array.from(dirtyCueIdsRef.current),
-        fullReplace: fullReplaceDirtyRef.current,
-      });
-      return { ...prev, cues: nextCues };
-    });
+    setActiveProject((prev) => (prev ? { ...prev, cues: nextCues } : prev));
   }, []);
 
   const handleReplaceCues = useCallback(
@@ -798,99 +899,106 @@ export function SubtitleStudio() {
       forceFullReplace: boolean = false,
       historyLabel?: string,
     ) => {
+      const projectId = activeProjectIdRef.current;
       const beforeCues = activeCuesRef.current;
+      if (!projectId) return;
+
       const ids = changedCueIds ?? nextCues.map((c) => c.id);
       for (const id of ids) {
         dirtyCueIdsRef.current.add(id);
       }
+      if (forceFullReplace || beforeCues.length !== nextCues.length) {
+        fullReplaceDirtyRef.current = true;
+      }
+      activeCuesRef.current = nextCues;
+
+      useStudioHistoryStore.getState().recordCuesChange({
+        before: beforeCues,
+        after: nextCues,
+        label: historyLabel ?? 'Chỉnh phụ đề / Timeline',
+      });
+      writeCuesDraft(projectId, {
+        cues: nextCues,
+        dirtyIds: Array.from(dirtyCueIdsRef.current),
+        fullReplace: fullReplaceDirtyRef.current,
+      });
+
       setDirtyCount(dirtyCueIdsRef.current.size);
       setHasSavedCurrent(false);
-      setActiveProject((prev) => {
-        if (!prev) return prev;
-        if (forceFullReplace || prev.cues.length !== nextCues.length) {
-          fullReplaceDirtyRef.current = true;
-        }
-        activeCuesRef.current = nextCues;
-        useStudioHistoryStore.getState().recordCuesChange({
-          before: beforeCues.length > 0 ? beforeCues : prev.cues,
-          after: nextCues,
-          label: historyLabel ?? 'Chỉnh phụ đề / Timeline',
-        });
-        writeCuesDraft(prev._id, {
-          cues: nextCues,
-          dirtyIds: Array.from(dirtyCueIdsRef.current),
-          fullReplace: fullReplaceDirtyRef.current,
-        });
-        return { ...prev, cues: nextCues };
-      });
+      setActiveProject((prev) => (prev ? { ...prev, cues: nextCues } : prev));
     },
     [],
   );
 
   const handleRestoreCuesFromHistory = useCallback((restoredCues: SubtitleCue[]) => {
-    setHasSavedCurrent(false);
-    setActiveProject((prev) => {
-      if (!prev) return prev;
-      const prevById = new Map(prev.cues.map((c) => [c.id, c]));
-      const lengthOrIdsChanged =
-        prev.cues.length !== restoredCues.length ||
-        restoredCues.some((c, idx) => prev.cues[idx]?.id !== c.id);
-      if (lengthOrIdsChanged) {
-        fullReplaceDirtyRef.current = true;
-        for (const c of restoredCues) {
+    const projectId = activeProjectIdRef.current;
+    const prevCues = activeCuesRef.current;
+    if (!projectId) return;
+
+    const prevById = new Map(prevCues.map((c) => [c.id, c]));
+    const lengthOrIdsChanged =
+      prevCues.length !== restoredCues.length ||
+      restoredCues.some((c, idx) => prevCues[idx]?.id !== c.id);
+    if (lengthOrIdsChanged) {
+      fullReplaceDirtyRef.current = true;
+      for (const c of restoredCues) {
+        dirtyCueIdsRef.current.add(c.id);
+      }
+    } else {
+      for (const c of restoredCues) {
+        const old = prevById.get(c.id);
+        if (
+          !old ||
+          old.vi !== c.vi ||
+          old.zh !== c.zh ||
+          old.startMs !== c.startMs ||
+          old.endMs !== c.endMs ||
+          Boolean(old.disabled) !== Boolean(c.disabled)
+        ) {
           dirtyCueIdsRef.current.add(c.id);
         }
-      } else {
-        for (const c of restoredCues) {
-          const old = prevById.get(c.id);
-          if (
-            !old ||
-            old.vi !== c.vi ||
-            old.zh !== c.zh ||
-            old.startMs !== c.startMs ||
-            old.endMs !== c.endMs ||
-            Boolean(old.disabled) !== Boolean(c.disabled)
-          ) {
-            dirtyCueIdsRef.current.add(c.id);
-          }
-        }
       }
-      setDirtyCount(dirtyCueIdsRef.current.size);
-      activeCuesRef.current = restoredCues;
-      writeCuesDraft(prev._id, {
-        cues: restoredCues,
-        dirtyIds: Array.from(dirtyCueIdsRef.current),
-        fullReplace: fullReplaceDirtyRef.current,
-      });
-      return { ...prev, cues: restoredCues };
+    }
+
+    activeCuesRef.current = restoredCues;
+    writeCuesDraft(projectId, {
+      cues: restoredCues,
+      dirtyIds: Array.from(dirtyCueIdsRef.current),
+      fullReplace: fullReplaceDirtyRef.current,
     });
+
+    setDirtyCount(dirtyCueIdsRef.current.size);
+    setHasSavedCurrent(false);
+    setActiveProject((prev) => (prev ? { ...prev, cues: restoredCues } : prev));
   }, []);
 
   const handleToggleCueDisabled = useCallback((cueId: number) => {
+    const projectId = activeProjectIdRef.current;
     const beforeCues = activeCuesRef.current;
+    if (!projectId || beforeCues.length === 0) return;
+
+    const target = beforeCues.find((c) => c.id === cueId);
+    const nextDisabled = !target?.disabled;
+    const nextCues = beforeCues.map((cue) =>
+      cue.id === cueId ? { ...cue, disabled: nextDisabled } : cue,
+    );
+    activeCuesRef.current = nextCues;
     dirtyCueIdsRef.current.add(cueId);
+
+    useStudioHistoryStore.getState().recordCuesChange({
+      before: beforeCues,
+      after: nextCues,
+      label: nextDisabled ? `Bỏ qua phụ đề #${cueId}` : `Bật lại phụ đề #${cueId}`,
+    });
+    writeCuesDraft(projectId, {
+      cues: nextCues,
+      dirtyIds: Array.from(dirtyCueIdsRef.current),
+      fullReplace: fullReplaceDirtyRef.current,
+    });
+
     setDirtyCount(dirtyCueIdsRef.current.size);
     setHasSavedCurrent(false);
-    setActiveProject((prev) => {
-      if (!prev) return prev;
-      const target = prev.cues.find((c) => c.id === cueId);
-      const nextDisabled = !target?.disabled;
-      const nextCues = prev.cues.map((cue) =>
-        cue.id === cueId ? { ...cue, disabled: nextDisabled } : cue,
-      );
-      activeCuesRef.current = nextCues;
-      useStudioHistoryStore.getState().recordCuesChange({
-        before: beforeCues.length > 0 ? beforeCues : prev.cues,
-        after: nextCues,
-        label: nextDisabled ? `Bỏ qua phụ đề #${cueId}` : `Bật lại phụ đề #${cueId}`,
-      });
-      writeCuesDraft(prev._id, {
-        cues: nextCues,
-        dirtyIds: Array.from(dirtyCueIdsRef.current),
-        fullReplace: fullReplaceDirtyRef.current,
-      });
-      return { ...prev, cues: nextCues };
-    });
+    setActiveProject((prev) => (prev ? { ...prev, cues: nextCues } : prev));
   }, []);
 
   const handleSmartResegmentCues = async () => {

@@ -199,27 +199,39 @@ export class AsrService {
 
     if (engine === 'gemini') {
       if (!geminiKey) {
-        throw new Error(
-          'Missing Gemini API key for Gemini Audio ASR. Provide x-gemini-api-key or set GEMINI_API_KEY.',
-        );
+        if (!groqKey) {
+          throw new Error(
+            'Missing Gemini API key for Gemini Audio ASR. Provide x-gemini-api-key or set GEMINI_API_KEY.',
+          );
+        }
+      } else {
+        try {
+          const geminiResult = await transcribeWithGeminiAudio({
+            apiKey: geminiKey,
+            buffer: input.buffer,
+            mimeType: input.mimeType || 'audio/mpeg',
+            languageCode: resolveGeminiLanguageCode(input.language),
+          });
+          return {
+            cues: geminiResult.cues,
+            ...(geminiResult.words?.length ? { words: geminiResult.words } : {}),
+            provider: 'gemini',
+            model: GEMINI_ASR_MODEL,
+          };
+        } catch (geminiError: unknown) {
+          // Graceful resilience: if Gemini Audio hits quota/network error and Groq key exists,
+          // fall back seamlessly to full whisper-large-v3 below instead of failing the upload.
+          if (!groqKey) {
+            throw geminiError;
+          }
+        }
       }
-      const cues = await transcribeWithGeminiAudio({
-        apiKey: geminiKey,
-        buffer: input.buffer,
-        mimeType: input.mimeType || 'audio/mpeg',
-        languageCode: resolveGeminiLanguageCode(input.language),
-      });
-      return {
-        cues,
-        provider: 'gemini',
-        model: GEMINI_ASR_MODEL,
-      };
     }
 
     if (groqKey) {
       const model =
         input.model?.trim() ||
-        (engine === 'accurate'
+        (engine === 'accurate' || engine === 'gemini'
           ? ACCURATE_GROQ_WHISPER_MODEL
           : this.configService.get<string>('GROQ_WHISPER_MODEL')?.trim() ||
             DEFAULT_GROQ_WHISPER_MODEL);
@@ -249,7 +261,6 @@ export class AsrService {
         );
 
         const effectiveLang = language ?? response.language;
-        const hasWords = Array.isArray(response.words) && response.words.length > 0;
         const reconciled = reconcileWordsAndSegments(
           response.words ?? [],
           response.segments ?? [],
@@ -271,14 +282,15 @@ export class AsrService {
 
         // In accurate rescue mode, if Groq still heard 0 speech (e.g. loud BGM), try Gemini Audio
         if (cues.length === 0 && engine === 'accurate' && geminiKey) {
-          const geminiCues = await transcribeWithGeminiAudio({
+          const geminiResult = await transcribeWithGeminiAudio({
             apiKey: geminiKey,
             buffer: input.buffer,
             mimeType: input.mimeType || 'audio/mpeg',
             languageCode: resolveGeminiLanguageCode(input.language),
           });
           return {
-            cues: geminiCues,
+            cues: geminiResult.cues,
+            ...(geminiResult.words?.length ? { words: geminiResult.words } : {}),
             provider: 'gemini',
             model: GEMINI_ASR_MODEL,
           };
@@ -286,30 +298,29 @@ export class AsrService {
 
         return {
           cues,
-          // Only forward raw `words` when it covers the full cue list (no extra segments recovered)
-          ...(hasWords && !reconciled.recoveredFromSegments
-            ? { words: response.words }
-            : {}),
+          // Always forward complete reconciled words (original Whisper words + any recovered segments)
+          ...(reconciled.words.length > 0 ? { words: reconciled.words } : {}),
           detectedLanguage: response.language,
           provider: 'groq',
           model,
         };
       } catch (groqError: unknown) {
-        if (!geminiKey) {
+        if (!geminiKey || engine === 'gemini') {
           throw groqError;
         }
       }
     }
 
     if (geminiKey) {
-      const cues = await transcribeWithGeminiAudio({
+      const geminiResult = await transcribeWithGeminiAudio({
         apiKey: geminiKey,
         buffer: input.buffer,
         mimeType: input.mimeType || 'audio/mpeg',
         languageCode: resolveGeminiLanguageCode(input.language),
       });
       return {
-        cues,
+        cues: geminiResult.cues,
+        ...(geminiResult.words?.length ? { words: geminiResult.words } : {}),
         provider: 'gemini',
         model: GEMINI_ASR_MODEL,
       };

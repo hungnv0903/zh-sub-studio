@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildWhisperWordsFromGemini,
   groupGeminiWordsIntoCues,
   parseOffsetMs,
   sliceUtf8Bytes,
@@ -38,5 +39,34 @@ describe('gemini-asr-fallback', () => {
     const cues = groupGeminiWordsIntoCues('大家好，欢迎来到频道。', []);
     expect(cues).toHaveLength(1);
     expect(cues[0]?.zh).toBe('大家好，欢迎来到频道。');
+  });
+
+  it('builds normalized WhisperWord[] from Gemini UTF-8 byte offsets for utterance-safe alignment', () => {
+    const fullText = '你好世界';
+    const words = buildWhisperWordsFromGemini(fullText, [
+      { start_index: 0, end_index: 6, start_offset: '1.2s', end_offset: '1.8s' },
+      { start_index: 6, end_index: 12, start_offset: '1.9s', end_offset: '2.5s' },
+    ]);
+
+    expect(words).toEqual([
+      { word: '你好', start: 1.2, end: 1.8 },
+      { word: '世界', start: 1.9, end: 2.5 },
+    ]);
+  });
+
+  it('preserves Gemini speaker diarization labels (spk:0 / spk:1) and splits cues strictly on speaker change', () => {
+    const fullText = '你是谁我是悟空';
+    const wordInfos = [
+      { start_index: 0, end_index: 9, start_offset: '1.0s', end_offset: '1.5s', speaker: 'spk:0' },
+      { start_index: 9, end_index: 21, start_offset: '1.5s', end_offset: '2.2s', speaker: 'spk:1' },
+    ];
+    const words = buildWhisperWordsFromGemini(fullText, wordInfos);
+    expect(words[0]?.speaker).toBe('spk:0');
+    expect(words[1]?.speaker).toBe('spk:1');
+
+    const cues = groupGeminiWordsIntoCues(fullText, wordInfos, 'zh-CN');
+    expect(cues).toHaveLength(2);
+    expect(cues[0]?.zh).toBe('你是谁');
+    expect(cues[1]?.zh).toBe('我是悟空');
   });
 });

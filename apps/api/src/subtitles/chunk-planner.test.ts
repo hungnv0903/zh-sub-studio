@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTranslationChunks,
   getContextSlice,
+  isSuspectedIdShift,
   mergeChunkTranslations,
   stripTrailingSubtitlePunctuation,
 } from './chunk-planner';
@@ -100,5 +101,29 @@ describe('chunk-planner', () => {
     expect(stripTrailingSubtitlePunctuation('Thật sao?')).toBe('Thật sao?');
     expect(stripTrailingSubtitlePunctuation('Chạy mau!')).toBe('Chạy mau!');
     expect(stripTrailingSubtitlePunctuation('Khoan đã...')).toBe('Khoan đã...');
+  });
+
+  it('detects suspected ID-shift when model collapses lines and leaves a contiguous missing tail', () => {
+    const expected = Array.from({ length: 12 }, (_, idx) => ({
+      id: idx + 1,
+      zh: `第${idx + 1}句`,
+    }));
+
+    // Model merged 3 earlier pairs and shifted ids upward -> only returned ids 1..9, tail 10..12 missing!
+    const shiftedOutputs = Array.from({ length: 9 }, (_, idx) => ({
+      id: idx + 1,
+      vi: `Shifted_${idx + 1}`,
+    }));
+    expect(isSuspectedIdShift(expected, shiftedOutputs)).toBe(true);
+
+    // Legitimate single middle omission (id 5 missing, tail intact) -> NOT an ID shift
+    const singleMiddleOmit = expected
+      .filter((item) => item.id !== 5)
+      .map((item) => ({ id: item.id, vi: `OK_${item.id}` }));
+    expect(isSuspectedIdShift(expected, singleMiddleOmit)).toBe(false);
+
+    // Complete 1-to-1 match -> NOT an ID shift
+    const perfect = expected.map((item) => ({ id: item.id, vi: `OK_${item.id}` }));
+    expect(isSuspectedIdShift(expected, perfect)).toBe(false);
   });
 });

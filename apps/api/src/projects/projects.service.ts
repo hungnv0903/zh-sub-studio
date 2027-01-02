@@ -10,7 +10,10 @@ import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import { Model, Types } from 'mongoose';
-import { mergeRangeCues } from '../asr/asr-normalizer';
+import {
+  mergeRangeCues,
+  normalizeClientTranscriptWords,
+} from '../asr/asr-normalizer';
 import { AsrService } from '../asr/asr.service';
 import { SubtitleResegmenterService } from '../asr/subtitle-resegmenter.service';
 import { Series, type SeriesDocument } from '../series/schemas/series.schema';
@@ -31,6 +34,7 @@ import type { GlossaryEntry, PronounRule } from '../subtitles/subtitle.types';
 import {
   AsrRangeDto,
   BatchTranslateDto,
+  CreateFromTranscriptDto,
   ExtractGlossaryDto,
   GenerateYoutubeMetadataDto,
   ReplaceCuesDto,
@@ -169,6 +173,7 @@ export class ProjectsService {
         filename: file.originalname,
         mimeType: file.mimetype || 'audio/mpeg',
         language: sourceLanguage,
+        engine: dto.asrEngine ?? 'accurate',
         apiKey: groqApiKey,
         geminiApiKey,
       });
@@ -234,6 +239,99 @@ export class ProjectsService {
       title: dto.title?.trim() || defaultTitle,
       seriesId: seriesObjectId,
       originalFilename: file.originalname,
+      sourceFormat: 'asr',
+      encoding: 'utf-8',
+      sourceLanguage,
+      targetLanguage,
+      preset: seriesPreset ?? 'xianxia_costume',
+      status: isSameLanguageCaption ? 'completed' : 'draft',
+      cues: finalCues,
+      glossary: seriesGlossary,
+      pronounRules: seriesPronouns,
+      lintIssues,
+      missingIds: [],
+      completedChunks: isSameLanguageCaption ? totalChunks : 0,
+      totalChunks,
+    });
+  }
+
+  async createFromTranscript(
+    dto: CreateFromTranscriptDto,
+    geminiApiKey?: string,
+    userId?: string,
+  ): Promise<ProjectDocument> {
+    if (!Array.isArray(dto.words) || dto.words.length === 0) {
+      throw new BadRequestException('No speech words detected in transcript.');
+    }
+
+    const sourceLanguage = dto.sourceLanguage ?? 'zh';
+    const targetLanguage = dto.targetLanguage ?? 'vi';
+    const isSameLanguageCaption = targetLanguage === 'none';
+    const effectiveLang =
+      sourceLanguage === 'auto' && dto.detectedLanguage?.trim()
+        ? dto.detectedLanguage.trim()
+        : sourceLanguage;
+
+    const normalized = normalizeClientTranscriptWords(dto.words, {
+      language: effectiveLang,
+      sameLanguageCaption: false,
+    });
+
+    if (normalized.cues.length === 0) {
+      throw new BadRequestException('No speech words detected in transcript.');
+    }
+
+    let finalRawCues = normalized.cues;
+    if (dto.runResegment) {
+      const resegmented = await this.subtitleResegmenter.resegment({
+        cues: normalized.cues,
+        words: normalized.words,
+        sourceLanguage: effectiveLang,
+        apiKey: geminiApiKey,
+        perBlockTimeoutMs: 10_000,
+        totalTimeoutMs: 18_000,
+        maxRetries: 0,
+        concurrency: 3,
+      });
+      finalRawCues = resegmented.cues;
+    }
+
+    const finalCues = isSameLanguageCaption
+      ? finalRawCues.map((cue) => ({ ...cue, vi: cue.zh }))
+      : finalRawCues;
+
+    let seriesGlossary: GlossaryEntry[] = [];
+    let seriesPronouns: PronounRule[] = [];
+    let seriesPreset = dto.preset;
+    let seriesObjectId: Types.ObjectId | undefined;
+
+    if (dto.seriesId) {
+      const series = await this.seriesModel.findById(dto.seriesId).exec();
+      if (!series) {
+        throw new NotFoundException(`Series "${dto.seriesId}" not found.`);
+      }
+      seriesObjectId = series._id;
+      seriesGlossary = series.glossary;
+      seriesPronouns = series.pronounRules;
+      seriesPreset = seriesPreset ?? series.preset;
+    }
+
+    const totalChunks = Math.ceil(finalCues.length / DEFAULT_CHUNK_SIZE);
+    const lintIssues = lintSubtitles(finalCues, {
+      allowHanzi: isSameLanguageCaption,
+    });
+    const rawFilename = dto.originalFilename?.trim() || 'tinyasr-local.mp4';
+    const defaultTitle = rawFilename.replace(/\.[^.]+$/, '') || 'Untitled';
+
+    this.logger.log(
+      `createFromTranscript (client-side TinyASR): words=${normalized.words.length} -> cues=${finalCues.length} (lang=${effectiveLang}->${targetLanguage})`,
+    );
+
+    return this.projectModel.create({
+      userId,
+      title: dto.title?.trim() || defaultTitle,
+      seriesId: seriesObjectId,
+      originalFilename: rawFilename,
       sourceFormat: 'asr',
       encoding: 'utf-8',
       sourceLanguage,

@@ -1,5 +1,6 @@
 import { readAuthToken } from './auth-storage';
 import type {
+  AsrEngineMode,
   AuthResponse,
   AuthUser,
   GlossaryEntry,
@@ -185,6 +186,7 @@ export const apiClient = {
       sourceLanguage?: SourceLanguage;
       targetLanguage?: TargetLanguage;
       seriesId?: string;
+      asrEngine?: Exclude<AsrEngineMode, 'tinyasr'>;
     },
     groqApiKey?: string,
     geminiApiKey?: string,
@@ -204,6 +206,9 @@ export const apiClient = {
     if (params.seriesId) {
       formData.append('seriesId', params.seriesId);
     }
+    if (params.asrEngine) {
+      formData.append('asrEngine', params.asrEngine);
+    }
 
     return requestJson<ProjectDetail>(
       '/projects/from-audio',
@@ -212,6 +217,31 @@ export const apiClient = {
         body: formData,
       },
       { groqApiKey, geminiApiKey },
+    );
+  },
+
+  createFromTranscript(
+    params: {
+      title?: string;
+      originalFilename?: string;
+      preset: TranslationPresetId;
+      sourceLanguage?: SourceLanguage;
+      targetLanguage?: TargetLanguage;
+      detectedLanguage?: string;
+      seriesId?: string;
+      runResegment?: boolean;
+      words: Array<{ word: string; start: number; end: number }>;
+    },
+    geminiApiKey?: string,
+  ): Promise<ProjectDetail> {
+    return requestJson<ProjectDetail>(
+      '/projects/from-transcript',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      },
+      { geminiApiKey },
     );
   },
 

@@ -91,6 +91,8 @@ export interface TranslationOptions {
   preset: TranslationPresetId;
   sourceLanguage?: SourceLanguage;
   targetLanguage?: TargetLanguage;
+  videoTitle?: string;
+  sourceFormat?: 'srt' | 'ass' | 'asr';
   glossary?: GlossaryEntry[];
   pronounRules?: PronounRule[];
   chunkSize?: number;

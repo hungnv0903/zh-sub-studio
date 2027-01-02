@@ -222,7 +222,10 @@ describe('AsrService', () => {
     };
 
     const service = new AsrService(
-      makeConfig({ GROQ_API_KEY: 'env-key' }),
+      makeConfig({
+        GROQ_API_KEY: 'env-key',
+        GROQ_WHISPER_MODEL: 'whisper-large-v3-turbo',
+      }),
       () => mockClient,
     );
 
@@ -239,5 +242,9 @@ describe('AsrService', () => {
     expect(result.cues.length).toBeGreaterThanOrEqual(2);
     expect(result.cues[0]?.startMs).toBe(800);
     expect(result.cues[0]?.zh).toContain('欢迎来到冬季露营');
+    // Must still forward complete reconciled words so resegmenter uses fast utterance batching
+    expect(result.words).toBeDefined();
+    expect(result.words!.length).toBeGreaterThanOrEqual(3);
+    expect(result.words![0]?.start).toBeCloseTo(0.8, 1);
   });
 });

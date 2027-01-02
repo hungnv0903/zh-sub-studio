@@ -52,6 +52,10 @@ export class UploadProjectDto {
   @IsOptional()
   @IsMongoId()
   seriesId?: string;
+
+  @IsOptional()
+  @IsIn(['fast', 'accurate', 'gemini'])
+  asrEngine?: 'fast' | 'accurate' | 'gemini';
 }
 
 export class UpdateProjectMetaDto {
@@ -268,4 +272,60 @@ export class AsrRangeDto {
   @IsOptional()
   @IsIn(SOURCE_LANGUAGES)
   sourceLanguage?: SourceLanguage;
+}
+
+export class TranscriptWordDto {
+  @IsString()
+  word!: string;
+
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  start!: number;
+
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  end!: number;
+}
+
+export class CreateFromTranscriptDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  originalFilename?: string;
+
+  @IsOptional()
+  @IsIn(PRESET_IDS)
+  preset?: TranslationPresetId;
+
+  @IsOptional()
+  @IsIn(SOURCE_LANGUAGES)
+  sourceLanguage?: SourceLanguage;
+
+  @IsOptional()
+  @IsIn(TARGET_LANGUAGES)
+  targetLanguage?: TargetLanguage;
+
+  @IsOptional()
+  @IsString()
+  detectedLanguage?: string;
+
+  @IsOptional()
+  @IsMongoId()
+  seriesId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  runResegment?: boolean;
+
+  @IsArray()
+  @ArrayNotEmpty()
+  @ValidateNested({ each: true })
+  @Type(() => TranscriptWordDto)
+  words!: TranscriptWordDto[];
 }

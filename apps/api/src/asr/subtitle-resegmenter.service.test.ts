@@ -132,6 +132,29 @@ describe('alignSentencesToCharTimeline', () => {
     );
     expect(aligned).toBeNull();
   });
+
+  it('NEVER lets a single resegmented cue bridge across a >= 650ms silence pause', () => {
+    const words = [
+      { word: '好的', start: 10.0, end: 10.6 },
+      // 8 seconds of dead silence!
+      { word: '咱们', start: 18.6, end: 19.1 },
+      { word: '走吧', start: 19.1, end: 19.7 },
+    ];
+    const timeline = buildCharTimelineFromWords(words);
+
+    // Even if AI foolishly merges both utterances into one sentence:
+    const aligned = alignSentencesToCharTimeline(['好的，咱们走吧！'], timeline);
+    expect(aligned).not.toBeNull();
+    expect(aligned).toHaveLength(2);
+    expect(aligned![0]).toMatchObject({
+      startMs: 10000,
+      endMs: 10600,
+    });
+    expect(aligned![1]).toMatchObject({
+      startMs: 18600,
+      endMs: 19700,
+    });
+  });
 });
 
 describe('SubtitleResegmenterService', () => {
@@ -375,5 +398,124 @@ describe('SubtitleResegmenterService', () => {
       '第3段对话内容。',
       '第4段对话内容。',
     ]);
+  });
+
+  it('keeps short isolated utterances untouched and batches separate utterances without merging across silence gaps', async () => {
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req) => {
+          // Should NOT merge the 8-second silence gap between utterance 1 and utterance 2
+          const parsed = JSON.parse(req.input) as {
+            utterances?: Array<{ id: number; text: string }>;
+          };
+          if (Array.isArray(parsed.utterances)) {
+            return {
+              output_text: JSON.stringify({
+                results: parsed.utterances.map((u) => ({
+                  id: u.id,
+                  sentences: [u.text.slice(0, 12) + '，', u.text.slice(12) + '。'],
+                })),
+              }),
+            };
+          }
+          return { output_text: JSON.stringify({ sentences: [req.input] }) };
+        }),
+      },
+    };
+
+    const service = new SubtitleResegmenterService(
+      makeConfig({ GEMINI_API_KEY: 'test-key' }),
+      () => mockClient,
+    );
+
+    const words = [
+      // Short isolated utterance (4 chars, ends at 1.0s) -> should stay untouched!
+      { word: '大家好啊', start: 0.2, end: 1.0 },
+      // 7-second silence gap -> then long run-on utterance (22 chars)
+      { word: '今天零下十五度我们去河边破冰钓鱼看看能不能钓到大鱼', start: 8.0, end: 12.0 },
+    ];
+    const cues: SubtitleCue[] = [
+      {
+        id: 1,
+        startTime: '00:00:00,200',
+        endTime: '00:00:01,000',
+        startMs: 200,
+        endMs: 1000,
+        zh: '大家好啊',
+      },
+      {
+        id: 2,
+        startTime: '00:00:08,000',
+        endTime: '00:00:12,000',
+        startMs: 8000,
+        endMs: 12000,
+        zh: '今天零下十五度我们去河边破冰钓鱼看看能不能钓到大鱼',
+      },
+    ];
+
+    const result = await service.resegment({
+      cues,
+      words,
+      sourceLanguage: 'zh',
+    });
+
+    expect(result.applied).toBe(true);
+    // Cue 1 keeps exact Whisper timing (200..1000), never merged with 8000ms utterance!
+    expect(result.cues[0]).toMatchObject({
+      startMs: 200,
+      endMs: 1000,
+      zh: '大家好啊',
+    });
+    // Cue 2 starts strictly at 8000ms (never pulled early to 200ms!)
+    expect(result.cues[1]!.startMs).toBe(8000);
+    expect(result.cues[result.cues.length - 1]!.endMs).toBe(12000);
+  });
+
+  it('batches many silence-separated cue blocks (> 8) into 1-2 utterance-id requests instead of tripping 15 RPM Free Tier', async () => {
+    const createMock = vi.fn(async (req: { input: string }) => {
+      const parsed = JSON.parse(req.input) as {
+        utterances?: Array<{ id: number; text: string }>;
+      };
+      if (Array.isArray(parsed.utterances)) {
+        return {
+          output_text: JSON.stringify({
+            results: parsed.utterances.map((u) => ({
+              id: u.id,
+              sentences: [u.text.slice(0, 12) + '，', u.text.slice(12) + '。'],
+            })),
+          }),
+        };
+      }
+      return { output_text: JSON.stringify({ sentences: [`${req.input}。`] }) };
+    });
+
+    const service = new SubtitleResegmenterService(
+      makeConfig({ GEMINI_API_KEY: 'test-key' }),
+      () => ({ interactions: { create: createMock } }),
+    );
+
+    // 20 cues separated by 5-second silence gaps (simulating a real 7-min movie with 20+ gaps, NO words)
+    const cues: SubtitleCue[] = Array.from({ length: 20 }, (_, idx) => ({
+      id: idx + 1,
+      startTime: '00:00:00,000',
+      endTime: '00:00:03,000',
+      startMs: idx * 8000,
+      endMs: idx * 8000 + 3000,
+      zh: `第${String(idx + 1).padStart(2, '0')}段台词今天十万天兵天将围住了花果山`,
+    }));
+
+    const result = await service.resegment({
+      cues,
+      sourceLanguage: 'zh',
+      concurrency: 3,
+    });
+
+    expect(result.applied).toBe(true);
+    // Must pack all 20 silence-separated utterances into 1-2 JSON batch calls (NOT 20 calls!)
+    expect(createMock.mock.calls.length).toBeLessThanOrEqual(2);
+    // Must preserve all 20 utterances without losing any cue or merging across 5s silence gaps
+    expect(result.cues.length).toBeGreaterThanOrEqual(20);
+    expect(result.cues[0]!.startMs).toBe(0);
+    expect(result.cues[result.cues.length - 1]!.endMs).toBe(19 * 8000 + 3000);
   });
 });

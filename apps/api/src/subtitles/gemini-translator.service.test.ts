@@ -335,6 +335,92 @@ describe('GeminiTranslatorService', () => {
 
     expect(result.cues[0]?.vi).toBe('Ice fishing time!');
   });
+
+  it('rejects a shifted batch when model collapses lines (missing contiguous tail) and re-translates cleanly in smaller sub-chunks', async () => {
+    const batchSizesSeen: number[] = [];
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req: GenAiInteractionRequest) => {
+          const lines = JSON.parse(extractLinesJson(req.input)) as Array<{
+            id: number;
+            zh: string;
+          }>;
+          batchSizesSeen.push(lines.length);
+          // Simulate gemini-3.5-flash-lite merging cues on a big 20-line chunk -> returns shifted ids 1..15, omitting 16..20!
+          if (lines.length === 20) {
+            return {
+              output_text: JSON.stringify(
+                lines.slice(0, 15).map((l, idx) => ({
+                  id: l.id,
+                  vi: `CORRUPTED_SHIFTED_${idx + 2}`,
+                })),
+              ),
+            };
+          }
+          // Smaller 10-line sub-chunks translate cleanly 1-to-1
+          return {
+            output_text: JSON.stringify(
+              lines.map((l) => ({ id: l.id, vi: `ACCURATE_${l.id}` })),
+            ),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key' }),
+      () => mockClient,
+    );
+
+    const result = await service.translateSubtitles(makeCues(20), {
+      preset: 'xianxia_costume',
+      chunkSize: 20,
+      rateLimitMs: 0,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(batchSizesSeen).toEqual([20, 10, 10]);
+    expect(result.missingIds).toEqual([]);
+    // ZERO shifted translations should survive in the final result!
+    for (let i = 0; i < 20; i++) {
+      expect(result.cues[i]?.vi).toBe(`ACCURATE_${i + 1}`);
+    }
+  });
+
+  it('injects videoTitle context, ASR homophone correction, no-omission rule, and low thinking_level to avoid gemini-helium timeouts', async () => {
+    let capturedReq: GenAiInteractionRequest | undefined;
+    const mockClient: GenAiInteractionsClient = {
+      interactions: {
+        create: vi.fn(async (req: GenAiInteractionRequest) => {
+          capturedReq = req;
+          return {
+            output_text: JSON.stringify([{ id: 1, vi: 'Bật Mã Ôn, sao còn chưa chịu trói?' }]),
+          };
+        }),
+      },
+    };
+
+    const service = new GeminiTranslatorService(
+      makeConfig({ GEMINI_API_KEY: 'env-key', GEMINI_MODEL: 'gemini-helium' }),
+      () => mockClient,
+    );
+
+    await service.translateSubtitles(makeCues(1), {
+      preset: 'xianxia_costume',
+      sourceLanguage: 'zh',
+      targetLanguage: 'vi',
+      videoTitle: '大闹天宫 EP 01',
+      sourceFormat: 'asr',
+      rateLimitMs: 0,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(capturedReq).toBeDefined();
+    expect(capturedReq!.system_instruction).toContain('大闹天宫 EP 01');
+    expect(capturedReq!.system_instruction).toMatch(/đồng âm|ASR/i);
+    expect(capturedReq!.system_instruction).toMatch(/KHÔNG cắt bỏ|BẢO TOÀN 100%/i);
+    expect(capturedReq!.generation_config?.thinking_level).toBe('low');
+  });
 });
 
 function extractLinesJson(input: string): string {

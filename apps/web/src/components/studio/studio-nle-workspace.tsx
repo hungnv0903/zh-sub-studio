@@ -97,6 +97,7 @@ import {
   buildVideoCssFilter,
   drawSubtitleOnCanvas,
   generateStyledAss,
+  getVoicesForProject,
   hexToRgba,
   resolveOutputDimensions,
   type AspectRatioPreset,
@@ -659,6 +660,30 @@ export function StudioNleWorkspace({
   );
 
   const cues = project.cues;
+  const availableDubbingVoices = useMemo(
+    () => getVoicesForProject(project.sourceLanguage, project.targetLanguage),
+    [project.sourceLanguage, project.targetLanguage],
+  );
+  const activeVoicePreset = useMemo(
+    () =>
+      availableDubbingVoices.find((v) => v.id === dubbing.voiceId) ??
+      availableDubbingVoices[0] ??
+      DUBBING_VOICE_PRESETS[0]!,
+    [availableDubbingVoices, dubbing.voiceId],
+  );
+
+  // Automatically keep the selected AI voice matched to the project's output language
+  // (e.g. switch VI -> US voice when project targetLanguage is en-US, and vice versa).
+  useEffect(() => {
+    if (availableDubbingVoices.length === 0) return;
+    if (availableDubbingVoices.some((v) => v.id === dubbing.voiceId)) return;
+    const fallback = availableDubbingVoices[0]!;
+    updateDubbing({
+      voiceId: fallback.id,
+      ratePercent: fallback.defaultRatePercent,
+      pitchHz: fallback.defaultPitchHz,
+    });
+  }, [availableDubbingVoices, dubbing.voiceId, updateDubbing]);
   const disabledCuesCount = useMemo(
     () => cues.filter((c) => c.disabled).length,
     [cues],
@@ -3749,10 +3774,10 @@ export function StudioNleWorkspace({
                     </span>
                   </div>
                   <Select
-                    value={dubbing.voiceId}
+                    value={activeVoicePreset.id}
                     onValueChange={(value) => {
                       if (!value) return;
-                      const preset = DUBBING_VOICE_PRESETS.find((v) => v.id === value);
+                      const preset = availableDubbingVoices.find((v) => v.id === value);
                       updateDubbing({
                         voiceId: value,
                         ...(preset
@@ -3765,68 +3790,23 @@ export function StudioNleWorkspace({
                     }}
                   >
                     <SelectTrigger className="w-full h-8 rounded-lg border-0 bg-surface-high text-xs text-on-surface">
-                      <SelectValue>
-                        {DUBBING_VOICE_PRESETS.find((v) => v.id === dubbing.voiceId)
-                          ?.label ?? DUBBING_VOICE_PRESETS[0]!.label}
-                      </SelectValue>
+                      <SelectValue>{activeVoicePreset.label}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      {(() => {
-                        const preferEnglish =
-                          project.targetLanguage === 'en-US' ||
-                          (project.targetLanguage === 'none' &&
-                            project.sourceLanguage === 'en');
-                        const ordered = [...DUBBING_VOICE_PRESETS].sort((a, b) => {
-                          const aMatch =
-                            (preferEnglish ? a.locale === 'en-US' : a.locale === 'vi-VN')
-                              ? 0
-                              : 1;
-                          const bMatch =
-                            (preferEnglish ? b.locale === 'en-US' : b.locale === 'vi-VN')
-                              ? 0
-                              : 1;
-                          return aMatch - bMatch;
-                        });
-                        return ordered.map((preset) => (
-                          <SelectItem key={preset.id} value={preset.id}>
-                            [{preset.locale === 'en-US' ? 'US' : 'VI'}] {preset.label}
-                          </SelectItem>
-                        ));
-                      })()}
+                      {availableDubbingVoices.map((preset) => (
+                        <SelectItem key={preset.id} value={preset.id}>
+                          {preset.label}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                   <p className="text-[10px] leading-snug text-on-surface-variant">
-                    {dubbing.voiceId.startsWith('google_')
+                    {activeVoicePreset.id.startsWith('google_')
                       ? 'Ổn định 100%, đồng nhất 1 giọng & giữ nguyên tông khi khớp nhịp.'
-                      : 'Azure Speech / Edge-TTS đồng nhất 1 giọng, hỗ trợ cả Tiếng Việt & Anh-Mỹ (en-US).'}
+                      : activeVoicePreset.locale === 'en-US'
+                        ? 'Azure Speech / Edge-TTS giọng Anh-Mỹ (en-US) đồng nhất & tự nhiên.'
+                        : 'Azure Speech / Edge-TTS giọng Tiếng Việt đồng nhất & tự nhiên.'}
                   </p>
-                  {(() => {
-                    const preferEnglish =
-                      project.targetLanguage === 'en-US' ||
-                      (project.targetLanguage === 'none' &&
-                        project.sourceLanguage === 'en');
-                    const selectedVoice = DUBBING_VOICE_PRESETS.find(
-                      (v) => v.id === dubbing.voiceId,
-                    );
-                    if (preferEnglish && selectedVoice?.locale !== 'en-US') {
-                      return (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateDubbing({
-                              voiceId: 'en_us_jenny',
-                              ratePercent: 0,
-                              pitchHz: 0,
-                            })
-                          }
-                          className="w-full rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-left text-[10px] font-medium text-primary hover:bg-primary/20 transition-colors cursor-pointer"
-                        >
-                          Dự án tiếng Anh-Mỹ — bấm để chuyển nhanh sang giọng <strong>Jenny (US)</strong>
-                        </button>
-                      );
-                    }
-                    return null;
-                  })()}
                 </div>
 
                 {/* Rate & Pitch sliders */}

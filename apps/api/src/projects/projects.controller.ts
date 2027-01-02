@@ -35,6 +35,7 @@ import { AuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
 import {
   AsrRangeDto,
   BatchTranslateDto,
+  CreateFromTranscriptDto,
   ExtractGlossaryDto,
   GenerateYoutubeMetadataDto,
   ReplaceCuesDto,
@@ -137,6 +138,11 @@ export class ProjectsController {
           enum: ['vi', 'en-US', 'none'],
         },
         seriesId: { type: 'string' },
+        asrEngine: {
+          type: 'string',
+          enum: ['accurate', 'gemini', 'fast'],
+          description: 'Bộ nhận diện giọng nói (mặc định accurate = Whisper Large v3)',
+        },
       },
     },
   })
@@ -156,6 +162,23 @@ export class ProjectsController {
       file,
       dto,
       groqApiKey,
+      geminiApiKey,
+      req.user?.sub,
+    );
+  }
+
+  @Post('from-transcript')
+  @ApiOperation({
+    summary: 'Tạo dự án từ mảng word timestamps nhận diện cục bộ trên trình duyệt (TinyASR WASM — không upload audio)',
+  })
+  @ApiHeader({ name: 'x-gemini-api-key', required: false, description: 'BYOK Gemini API key (tùy chọn)' })
+  fromTranscript(
+    @Body() dto: CreateFromTranscriptDto,
+    @Req() req: AuthenticatedRequest,
+    @Headers('x-gemini-api-key') geminiApiKey?: string,
+  ) {
+    return this.projectsService.createFromTranscript(
+      dto,
       geminiApiKey,
       req.user?.sub,
     );

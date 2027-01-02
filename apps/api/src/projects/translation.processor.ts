@@ -126,6 +126,8 @@ export class TranslationProcessor extends WorkerHost {
           preset: effectivePreset,
           sourceLanguage,
           targetLanguage,
+          videoTitle: project.title,
+          sourceFormat: project.sourceFormat,
           glossary,
           pronounRules,
           model,

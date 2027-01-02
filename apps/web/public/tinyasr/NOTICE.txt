@@ -1,0 +1,11 @@
+TinyASR WebAssembly Runtime Binaries
+Source: https://github.com/dkaraush/tinyasr (TelegramMessenger/TinyASR)
+License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+Included files:
+- tinyasr-relaxed.wasm (single-threaded WASM SIMD128 + Relaxed SIMD)
+- tinyasr.wasm (single-threaded WASM SIMD128 fallback)
+
+Language models (*.tzf.gz, silero_vad.onnx.gz, tinylid.bin.gz) are downloaded
+directly from https://huggingface.co/TelegramMessenger/TinyASR on demand and
+cached locally in browser Cache Storage.

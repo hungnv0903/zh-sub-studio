@@ -38,9 +38,12 @@ import {
   useDownloadQueueStore,
 } from '@/lib/download-queue-store';
 import {
+  ASR_ENGINE_HINTS,
+  ASR_ENGINE_LABELS,
   SOURCE_LANGUAGE_LABELS,
   TARGET_LANGUAGE_LABELS,
   TRANSLATION_PRESET_LABELS,
+  type AsrEngineMode,
   type SeriesItem,
   type SocialVideoPlatform,
   type SourceLanguage,
@@ -61,6 +64,7 @@ interface VideoFirstDropzoneProps {
     preset: TranslationPresetId;
     sourceLanguage: SourceLanguage;
     targetLanguage: TargetLanguage;
+    asrEngine: AsrEngineMode;
     seriesId?: string;
     autoTranslate: boolean;
   }) => Promise<string | void>;
@@ -76,6 +80,9 @@ const SOURCE_LANG_ENTRIES = Object.entries(SOURCE_LANGUAGE_LABELS) as Array<
 >;
 const TARGET_LANG_ENTRIES = Object.entries(TARGET_LANGUAGE_LABELS) as Array<
   [TargetLanguage, string]
+>;
+const ASR_ENGINE_ENTRIES = Object.entries(ASR_ENGINE_LABELS) as Array<
+  [AsrEngineMode, string]
 >;
 
 function formatDuration(sec: number): string {
@@ -108,6 +115,7 @@ export function VideoFirstDropzone({
   const [preset, setPreset] = useState<TranslationPresetId>('douyin_entertainment');
   const [sourceLanguage, setSourceLanguage] = useState<SourceLanguage>('zh');
   const [targetLanguage, setTargetLanguage] = useState<TargetLanguage>('vi');
+  const [asrEngine, setAsrEngine] = useState<AsrEngineMode>('tinyasr');
   const [seriesId, setSeriesId] = useState('none');
   const [autoTranslate, setAutoTranslate] = useState(true);
 
@@ -219,6 +227,7 @@ export function VideoFirstDropzone({
       preset,
       sourceLanguage,
       targetLanguage,
+      asrEngine,
       seriesId: seriesId === 'none' ? undefined : seriesId,
       autoTranslate: targetLanguage !== 'none' && autoTranslate,
     });
@@ -300,6 +309,7 @@ export function VideoFirstDropzone({
         preset,
         sourceLanguage,
         targetLanguage,
+        asrEngine,
         seriesId: seriesId === 'none' ? undefined : seriesId,
         autoTranslate: targetLanguage !== 'none' && autoTranslate,
       });
@@ -390,6 +400,7 @@ export function VideoFirstDropzone({
         preset,
         sourceLanguage,
         targetLanguage,
+        asrEngine,
         seriesId: seriesId === 'none' ? undefined : seriesId,
         autoTranslate: targetLanguage !== 'none' && autoTranslate,
       });
@@ -505,8 +516,12 @@ export function VideoFirstDropzone({
             </h2>
             <p className="text-xs text-on-surface-variant text-pretty">
               {videoFile
-                ? `Dung lượng gốc: ${(videoFile.size / 1024 / 1024).toFixed(1)} MB — giữ nguyên trên máy, chỉ tải audio 16kHz nén nhẹ lên máy chủ.`
-                : 'Video giữ 100% cục bộ trên trình duyệt — không tải video gốc lên máy chủ.'}
+                ? asrEngine === 'tinyasr'
+                  ? `Dung lượng gốc: ${(videoFile.size / 1024 / 1024).toFixed(1)} MB — tách sub 100% cục bộ bằng TinyASR ngay trên trình duyệt, không gửi video hay audio lên máy chủ.`
+                  : `Dung lượng gốc: ${(videoFile.size / 1024 / 1024).toFixed(1)} MB — giữ nguyên trên máy, chỉ tải audio 16kHz nén nhẹ lên máy chủ.`
+                : asrEngine === 'tinyasr'
+                  ? 'Video & giọng nói xử lý 100% cục bộ trên trình duyệt (TinyASR) — miễn phí, không giới hạn quota.'
+                  : 'Video giữ 100% cục bộ trên trình duyệt — không tải video gốc lên máy chủ.'}
             </p>
           </div>
 
@@ -514,17 +529,25 @@ export function VideoFirstDropzone({
           <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 pt-1">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] font-medium text-on-surface">
               <Cpu className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-primary" />
-              1. ffmpeg.wasm 16kHz
+              {asrEngine === 'tinyasr' ? '1. Giải mã PCM 16kHz' : '1. ffmpeg.wasm 16kHz'}
             </span>
             <ArrowRight className="hidden sm:inline h-3.5 w-3.5 text-on-surface-variant" />
             <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] font-medium text-on-surface">
               <AudioLines className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-sky-accent" />
-              2. Groq Whisper ASR
+              {asrEngine === 'tinyasr'
+                ? '2. TinyASR WASM (0 Quota)'
+                : asrEngine === 'gemini'
+                  ? '2. Gemini Audio ASR'
+                  : asrEngine === 'fast'
+                    ? '2. Whisper Turbo + Bù Gemini'
+                    : '2. Whisper v3 + Bù Gemini'}
             </span>
             <ArrowRight className="hidden sm:inline h-3.5 w-3.5 text-on-surface-variant" />
             <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-1 sm:px-3 sm:py-1.5 font-mono text-[10px] sm:text-[11px] font-medium text-on-surface">
               <Sparkles className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-coral" />
-              3. Gemini Ngữ cảnh
+              {targetLanguage === 'none'
+                ? '3. Tạo sub gốc tức thì'
+                : '3. Gemini Ngữ cảnh'}
             </span>
           </div>
         </div>
@@ -1056,53 +1079,81 @@ export function VideoFirstDropzone({
         </div>
       ) : null}
 
-      {/* Language Pair Selection (Multi-Language Auto-Caption + ZH->VI / ZH->EN-US) */}
-      <div className="grid grid-cols-1 gap-3 sm:gap-4 rounded-xl bg-surface-container p-3 sm:p-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-semibold text-on-surface-variant">
-            Ngôn ngữ nói trong video
-          </span>
-          <Select
-            value={sourceLanguage}
-            onValueChange={(value) => {
-              if (value) handleSourceLanguageChange(value as SourceLanguage);
-            }}
-          >
-            <SelectTrigger className="w-full h-9 border-0 bg-surface-high text-on-surface rounded-lg">
-              <SelectValue>{SOURCE_LANGUAGE_LABELS[sourceLanguage]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {SOURCE_LANG_ENTRIES.map(([id, label]) => (
-                <SelectItem key={id} value={id}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+      {/* Language Pair & ASR Engine Selection */}
+      <div className="rounded-xl bg-surface-container p-3 sm:p-4 space-y-2.5">
+        <div className="grid grid-cols-1 gap-3 sm:gap-4 sm:grid-cols-3">
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-semibold text-on-surface-variant">
+              Ngôn ngữ nói trong video
+            </span>
+            <Select
+              value={sourceLanguage}
+              onValueChange={(value) => {
+                if (value) handleSourceLanguageChange(value as SourceLanguage);
+              }}
+            >
+              <SelectTrigger className="w-full h-9 border-0 bg-surface-high text-on-surface rounded-lg">
+                <SelectValue>{SOURCE_LANGUAGE_LABELS[sourceLanguage]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {SOURCE_LANG_ENTRIES.map(([id, label]) => (
+                  <SelectItem key={id} value={id}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-semibold text-on-surface-variant">
-            Phụ đề đầu ra
-          </span>
-          <Select
-            value={targetLanguage}
-            onValueChange={(value) => {
-              if (value) setTargetLanguage(value as TargetLanguage);
-            }}
-          >
-            <SelectTrigger className="w-full h-9 border-0 bg-surface-high text-on-surface rounded-lg">
-              <SelectValue>{TARGET_LANGUAGE_LABELS[targetLanguage]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {TARGET_LANG_ENTRIES.map(([id, label]) => (
-                <SelectItem key={id} value={id}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-semibold text-on-surface-variant">
+              Phụ đề đầu ra
+            </span>
+            <Select
+              value={targetLanguage}
+              onValueChange={(value) => {
+                if (value) setTargetLanguage(value as TargetLanguage);
+              }}
+            >
+              <SelectTrigger className="w-full h-9 border-0 bg-surface-high text-on-surface rounded-lg">
+                <SelectValue>{TARGET_LANGUAGE_LABELS[targetLanguage]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {TARGET_LANG_ENTRIES.map(([id, label]) => (
+                  <SelectItem key={id} value={id}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-semibold text-on-surface-variant">
+              Bộ nhận diện giọng nói (ASR)
+            </span>
+            <Select
+              value={asrEngine}
+              onValueChange={(value) => {
+                if (value) setAsrEngine(value as AsrEngineMode);
+              }}
+            >
+              <SelectTrigger className="w-full h-9 border-0 bg-surface-high text-on-surface rounded-lg">
+                <SelectValue>{ASR_ENGINE_LABELS[asrEngine]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {ASR_ENGINE_ENTRIES.map(([id, label]) => (
+                  <SelectItem key={id} value={id}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </div>
+        <p className="text-[11px] text-on-surface-variant/85 leading-relaxed">
+          {ASR_ENGINE_HINTS[asrEngine]}
+        </p>
       </div>
 
       {/* 3-Column Configuration Form */}

@@ -11,17 +11,20 @@ import {
   clampOverlappingCues,
   isLatinLanguageHint,
   msToSrtTimestamp,
+  sanitizeWhisperWords,
   type WhisperWord,
 } from './asr-normalizer';
 
 export const DEFAULT_RESEGMENT_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_RESEGMENT_CONCURRENCY = 3;
 export const DEFAULT_RESEGMENT_PER_BLOCK_TIMEOUT_MS = 12_000;
+export const MAX_INTERNAL_SILENCE_GAP_MS = 650;
 
 export interface CharTimeSlot {
   char: string;
   startMs: number;
   endMs: number;
+  speaker?: string;
 }
 
 export interface ResegmentInput {
@@ -55,6 +58,29 @@ const RESEGMENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   required: ['sentences'],
 };
 
+const RESEGMENT_UTTERANCE_BATCH_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    results: {
+      type: 'array',
+      description:
+        'One entry per input utterance id; split each utterance independently without merging across different utterance ids.',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'integer' },
+          sentences: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+        },
+        required: ['id', 'sentences'],
+      },
+    },
+  },
+  required: ['results'],
+};
+
 const STRIP_FOR_ALIGNMENT_REGEX = /[\p{P}\p{S}\s]/gu;
 
 function normalizeCharForAlignment(ch: string): string {
@@ -63,12 +89,22 @@ function normalizeCharForAlignment(ch: string): string {
 
 /**
  * Expands Whisper word-level timestamps into a character-level millisecond timeline
- * so semantic re-segmentation can recover exact startMs/endMs for any split point.
+ * (first trimming abnormally stretched word silence drift) so semantic re-segmentation
+ * recovers exact startMs/endMs for every split point.
  */
-export function buildCharTimelineFromWords(words: WhisperWord[]): CharTimeSlot[] {
+export function buildCharTimelineFromWords(
+  words: WhisperWord[],
+  isLatin?: boolean,
+): CharTimeSlot[] {
+  const sampleText = words
+    .slice(0, 30)
+    .map((w) => w.word ?? '')
+    .join('');
+  const effectiveLatin = isLatin ?? isLatinLanguageHint(undefined, sampleText);
+  const sanitized = sanitizeWhisperWords(words, effectiveLatin);
   const slots: CharTimeSlot[] = [];
 
-  for (const item of words) {
+  for (const item of sanitized) {
     const raw = item.word ?? '';
     const chars = Array.from(raw);
     if (chars.length === 0) continue;
@@ -88,6 +124,7 @@ export function buildCharTimelineFromWords(words: WhisperWord[]): CharTimeSlot[]
         char: chars[i]!,
         startMs: charStart,
         endMs: charEnd,
+        ...(item.speaker ? { speaker: item.speaker } : {}),
       });
     }
   }
@@ -172,19 +209,29 @@ export function alignSentencesToCharTimeline(
   );
 
   for (const sentence of cleanedSentences) {
-    const sentChars = Array.from(
-      sentence.replace(STRIP_FOR_ALIGNMENT_REGEX, '').toLowerCase(),
-    );
-    if (sentChars.length === 0) continue;
+    const rawChars = Array.from(sentence);
+    const sentCharEntries: Array<{ ch: string; rawIdx: number }> = [];
+    for (let rIdx = 0; rIdx < rawChars.length; rIdx++) {
+      const norm = normalizeCharForAlignment(rawChars[rIdx]!);
+      if (norm.length > 0) {
+        for (const c of Array.from(norm)) {
+          sentCharEntries.push({ ch: c, rawIdx: rIdx });
+        }
+      }
+    }
+    if (sentCharEntries.length === 0) continue;
 
     let firstMatchedIdx = -1;
     let lastMatchedIdx = -1;
+    const matchedPairs: Array<{ rawIdx: number; tlIdx: number }> = [];
     let si = 0;
 
-    while (si < sentChars.length && cursor < normTimeline.length) {
-      if (sentChars[si] === normTimeline[cursor]!.ch) {
+    while (si < sentCharEntries.length && cursor < normTimeline.length) {
+      const currentSent = sentCharEntries[si]!;
+      if (currentSent.ch === normTimeline[cursor]!.ch) {
         if (firstMatchedIdx === -1) firstMatchedIdx = cursor;
         lastMatchedIdx = cursor;
+        matchedPairs.push({ rawIdx: currentSent.rawIdx, tlIdx: cursor });
         totalExactMatches++;
         si++;
         cursor++;
@@ -196,14 +243,14 @@ export function alignSentencesToCharTimeline(
       for (let look = 1; look <= 3 && !resynced; look++) {
         if (
           cursor + look < normTimeline.length &&
-          sentChars[si] === normTimeline[cursor + look]!.ch
+          currentSent.ch === normTimeline[cursor + look]!.ch
         ) {
           totalMismatches += look;
           cursor += look;
           resynced = true;
         } else if (
-          si + look < sentChars.length &&
-          sentChars[si + look] === normTimeline[cursor]!.ch
+          si + look < sentCharEntries.length &&
+          sentCharEntries[si + look]!.ch === normTimeline[cursor]!.ch
         ) {
           totalMismatches += look;
           si += look;
@@ -215,6 +262,7 @@ export function alignSentencesToCharTimeline(
         totalMismatches++;
         if (firstMatchedIdx === -1) firstMatchedIdx = cursor;
         lastMatchedIdx = cursor;
+        matchedPairs.push({ rawIdx: currentSent.rawIdx, tlIdx: cursor });
         si++;
         cursor++;
       }
@@ -225,31 +273,88 @@ export function alignSentencesToCharTimeline(
     }
 
     // Penalize trailing hallucinated text that ran past the end of the timeline
-    if (si < sentChars.length) {
-      totalMismatches += sentChars.length - si;
+    if (si < sentCharEntries.length) {
+      totalMismatches += sentCharEntries.length - si;
       if (totalMismatches > maxAllowedMismatches) {
         return null;
       }
     }
 
-    if (firstMatchedIdx === -1 || lastMatchedIdx === -1) {
+    if (firstMatchedIdx === -1 || lastMatchedIdx === -1 || matchedPairs.length === 0) {
       return null;
     }
 
-    const startMs = normTimeline[firstMatchedIdx]!.slot.startMs;
-    const endMs = Math.max(
-      startMs + 100,
-      normTimeline[lastMatchedIdx]!.slot.endMs,
-    );
+    // Hard Silence-Gap & Speaker-Change Barrier: NEVER allow one subtitle cue to bridge
+    // a >= 650ms silence pause OR cross from one speaker (spk:0) into another speaker (spk:1)!
+    const splitPoints: number[] = [];
+    for (let k = 1; k < matchedPairs.length; k++) {
+      const prevPair = matchedPairs[k - 1]!;
+      const nextPair = matchedPairs[k]!;
+      const prevSlot = normTimeline[prevPair.tlIdx]!.slot;
+      const nextSlot = normTimeline[nextPair.tlIdx]!.slot;
+      const gapMs = nextSlot.startMs - prevSlot.endMs;
+      const speakerChanged =
+        Boolean(prevSlot.speaker) &&
+        Boolean(nextSlot.speaker) &&
+        prevSlot.speaker !== nextSlot.speaker;
+      if (gapMs >= MAX_INTERNAL_SILENCE_GAP_MS || speakerChanged) {
+        splitPoints.push(k);
+      }
+    }
 
-    result.push({
-      id: result.length + 1,
-      startTime: msToSrtTimestamp(startMs),
-      endTime: msToSrtTimestamp(endMs),
-      startMs,
-      endMs,
-      zh: sentence,
-    });
+    if (splitPoints.length === 0) {
+      const startMs = normTimeline[firstMatchedIdx]!.slot.startMs;
+      const endMs = Math.max(
+        startMs + 100,
+        normTimeline[lastMatchedIdx]!.slot.endMs,
+      );
+
+      result.push({
+        id: result.length + 1,
+        startTime: msToSrtTimestamp(startMs),
+        endTime: msToSrtTimestamp(endMs),
+        startMs,
+        endMs,
+        zh: sentence,
+      });
+    } else {
+      const bounds = [0, ...splitPoints, matchedPairs.length];
+      for (let b = 0; b < bounds.length - 1; b++) {
+        const pairStart = bounds[b]!;
+        const pairEnd = bounds[b + 1]! - 1;
+        if (pairStart > pairEnd) continue;
+
+        const firstPair = matchedPairs[pairStart]!;
+        const lastPair = matchedPairs[pairEnd]!;
+        const nextSegFirstRawIdx =
+          b + 1 < bounds.length - 1
+            ? matchedPairs[bounds[b + 1]!]!.rawIdx
+            : rawChars.length;
+        const sliceStartRaw = b === 0 ? 0 : firstPair.rawIdx;
+        const subText = rawChars
+          .slice(sliceStartRaw, nextSegFirstRawIdx)
+          .join('')
+          .replace(/^[,，、;；:：\s]+/, '')
+          .replace(/[,，、\s]+$/, '')
+          .trim();
+
+        if (!subText) continue;
+        const startMs = normTimeline[firstPair.tlIdx]!.slot.startMs;
+        const endMs = Math.max(
+          startMs + 100,
+          normTimeline[lastPair.tlIdx]!.slot.endMs,
+        );
+
+        result.push({
+          id: result.length + 1,
+          startTime: msToSrtTimestamp(startMs),
+          endTime: msToSrtTimestamp(endMs),
+          startMs,
+          endMs,
+          zh: subText,
+        });
+      }
+    }
   }
 
   // Ensure AI actually matched the spoken characters and did not truncate the tail
@@ -297,6 +402,109 @@ function buildResegmentInstruction(sourceLanguage?: string): string {
     '2. 在自然停顿、完整分句或切换说话人处断开；每条字幕建议 5–16 个汉字（最长不超过 20 字），绝不把下一句的开头词拖到上一句末尾，也绝不把动词短语（如"只敢说"）从中间劈开。',
     '3. 仅返回符合 JSON Schema 的对象：{"sentences": ["...", "..."]}。',
   ].join('\n');
+}
+
+function buildUtteranceBatchInstruction(sourceLanguage?: string): string {
+  const base = buildResegmentInstruction(sourceLanguage);
+  return [
+    base,
+    'BATCH FORMAT RULE: Input is JSON {"utterances": [{"id": number, "text": string}]}. Each utterance is separated by silence in the video — NEVER merge text across different utterance ids. Return strictly {"results": [{"id": number, "sentences": ["...", "..."]}]} with one result per input id.',
+  ].join('\n');
+}
+
+function parseUtteranceBatchResponse(
+  rawText: string | null | undefined,
+): Map<number, string[]> {
+  const map = new Map<number, string[]>();
+  if (!rawText || !rawText.trim()) return map;
+  const parsed: unknown = JSON.parse(rawText);
+  if (typeof parsed !== 'object' || parsed === null) return map;
+  const record = parsed as Record<string, unknown>;
+  if (!Array.isArray(record.results)) return map;
+  for (const entry of record.results) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const item = entry as Record<string, unknown>;
+    const id =
+      typeof item.id === 'number'
+        ? item.id
+        : typeof item.id === 'string' && /^\d+$/.test(item.id)
+          ? Number(item.id)
+          : NaN;
+    if (!Number.isInteger(id) || !Array.isArray(item.sentences)) continue;
+    const sentences = item.sentences
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (sentences.length > 0) {
+      map.set(id, sentences);
+    }
+  }
+  return map;
+}
+
+interface WordUtterance {
+  id: number;
+  slots: CharTimeSlot[];
+  text: string;
+  fallbackCues: SubtitleCue[];
+  needsAi: boolean;
+}
+
+function splitWordTimelineIntoUtterances(
+  cues: SubtitleCue[],
+  words: WhisperWord[],
+  isLatin: boolean,
+): WordUtterance[] {
+  const allSlots = buildCharTimelineFromWords(words, isLatin);
+  if (allSlots.length === 0) return [];
+
+  const shortLimit = isLatin ? 32 : 14;
+  const utterances: WordUtterance[] = [];
+  let startIdx = 0;
+
+  const pushSlice = (slice: CharTimeSlot[]) => {
+    if (slice.length === 0) return;
+    const sliceStartMs = slice[0]!.startMs;
+    const sliceEndMs = slice[slice.length - 1]!.endMs;
+    const text = slice
+      .map((s) => s.char)
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) return;
+
+    const fallbackCues = cues.filter(
+      (c) => c.endMs > sliceStartMs && c.startMs < sliceEndMs,
+    );
+    const cleanLen = text.replace(STRIP_FOR_ALIGNMENT_REGEX, '').length;
+    // Keep short, cleanly-bounded isolated utterances on exact Whisper timestamps untouched!
+    const needsAi = cleanLen > shortLimit || fallbackCues.length > 1;
+
+    utterances.push({
+      id: utterances.length + 1,
+      slots: slice,
+      text,
+      fallbackCues,
+      needsAi,
+    });
+  };
+
+  for (let i = 1; i < allSlots.length; i++) {
+    const prevSlot = allSlots[i - 1]!;
+    const currSlot = allSlots[i]!;
+    const gap = currSlot.startMs - prevSlot.endMs;
+    const speakerChanged =
+      Boolean(prevSlot.speaker) &&
+      Boolean(currSlot.speaker) &&
+      prevSlot.speaker !== currSlot.speaker;
+    if (gap >= MAX_INTERNAL_SILENCE_GAP_MS || speakerChanged) {
+      pushSlice(allSlots.slice(startIdx, i));
+      startIdx = i;
+    }
+  }
+  pushSlice(allSlots.slice(startIdx));
+
+  return utterances;
 }
 
 function parseResegmentResponse(rawText: string | null | undefined): string[] {
@@ -461,13 +669,8 @@ export class SubtitleResegmenterService {
       .map((c) => c.zh)
       .join(' ');
     const isLatin = isLatinLanguageHint(input.sourceLanguage, sampleText);
-    const blocks = splitIntoResegmentBlocks(input.cues, input.words, isLatin);
-    if (blocks.length === 0) {
-      return { cues: input.cues, applied: false };
-    }
 
     const client = this.clientFactory(apiKey);
-    const systemInstruction = buildResegmentInstruction(input.sourceLanguage);
     const perBlockTimeoutMs = Math.max(
       1_000,
       input.perBlockTimeoutMs ?? DEFAULT_RESEGMENT_PER_BLOCK_TIMEOUT_MS,
@@ -477,12 +680,227 @@ export class SubtitleResegmenterService {
       typeof input.totalTimeoutMs === 'number' && input.totalTimeoutMs > 0
         ? startedAt + input.totalTimeoutMs
         : null;
+    const maxRetries = input.maxRetries ?? 0;
+    const retryBaseDelayMs = input.retryBaseDelayMs ?? 1_000;
+
+    const runUtteranceBatches = async (
+      utterances: WordUtterance[],
+      modeLabel: string,
+    ): Promise<ResegmentResult> => {
+      const aiTargets = utterances.filter((u) => u.needsAi);
+      if (aiTargets.length === 0) {
+        return { cues: input.cues, applied: false };
+      }
+
+      const maxBatchChars = isLatin ? 2600 : 1200;
+      const batches: WordUtterance[][] = [];
+      let currentBatch: WordUtterance[] = [];
+      let currentLen = 0;
+
+      for (const utt of aiTargets) {
+        if (currentBatch.length > 0 && currentLen + utt.text.length > maxBatchChars) {
+          batches.push(currentBatch);
+          currentBatch = [];
+          currentLen = 0;
+        }
+        currentBatch.push(utt);
+        currentLen += utt.text.length;
+      }
+      if (currentBatch.length > 0) {
+        batches.push(currentBatch);
+      }
+
+      const batchInstruction = buildUtteranceBatchInstruction(input.sourceLanguage);
+      const concurrency = Math.min(
+        batches.length,
+        Math.max(1, input.concurrency ?? DEFAULT_RESEGMENT_CONCURRENCY),
+      );
+      const alignedByUtteranceId = new Map<number, SubtitleCue[]>();
+      let nextBatchIdx = 0;
+      let appliedUtterances = 0;
+      let circuitTripped = false;
+      let circuitReason = '';
+
+      const runBatchWorker = async (): Promise<void> => {
+        while (true) {
+          const batchIdx = nextBatchIdx++;
+          if (batchIdx >= batches.length) return;
+          if (circuitTripped || (deadline !== null && Date.now() >= deadline)) {
+            continue;
+          }
+
+          const batch = batches[batchIdx]!;
+          const remainingBudgetMs =
+            deadline !== null ? Math.max(1_000, deadline - Date.now()) : perBlockTimeoutMs;
+          const effectiveTimeoutMs = Math.min(perBlockTimeoutMs, remainingBudgetMs);
+
+          const payload = JSON.stringify({
+            utterances: batch.map((u) => ({ id: u.id, text: u.text })),
+          });
+
+          try {
+            const response = await withExponentialBackoff(
+              () =>
+                client.interactions.create(
+                  {
+                    model,
+                    system_instruction: batchInstruction,
+                    input: payload,
+                    store: false,
+                    generation_config: { thinking_level: 'minimal' },
+                    response_format: {
+                      type: 'text',
+                      mime_type: 'application/json',
+                      schema: RESEGMENT_UTTERANCE_BATCH_SCHEMA,
+                    },
+                  },
+                  {
+                    retries: { strategy: 'none' },
+                    timeout_ms: effectiveTimeoutMs,
+                  },
+                ),
+              {
+                maxRetries,
+                baseDelayMs: retryBaseDelayMs,
+              },
+            );
+
+            const parsedMap = parseUtteranceBatchResponse(response.output_text);
+            for (const utt of batch) {
+              const sentences = parsedMap.get(utt.id);
+              if (!sentences || sentences.length === 0) continue;
+              const aligned = alignSentencesToCharTimeline(sentences, utt.slots);
+              if (aligned && aligned.length > 0) {
+                alignedByUtteranceId.set(utt.id, aligned);
+                appliedUtterances++;
+              }
+            }
+          } catch (error: unknown) {
+            if (shouldTripCircuitBreaker(error)) {
+              circuitTripped = true;
+              circuitReason =
+                error instanceof Error ? error.message.slice(0, 120) : 'quota/auth error';
+            }
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => runBatchWorker()));
+
+      const elapsedMs = Date.now() - startedAt;
+      if (circuitTripped) {
+        this.logger.warn(
+          `Resegment (${modeLabel}) circuit-breaker tripped after ${elapsedMs}ms (${appliedUtterances}/${aiTargets.length} utterances in ${batches.length} batches, model=${model}): ${circuitReason}`,
+        );
+      } else {
+        this.logger.log(
+          `Resegment (${modeLabel}) completed in ${elapsedMs}ms (${appliedUtterances}/${aiTargets.length} utterances in ${batches.length} batches, ${utterances.length - aiTargets.length} short untouched, model=${model})`,
+        );
+      }
+
+      if (appliedUtterances === 0) {
+        return { cues: input.cues, applied: false };
+      }
+
+      const mergedCues: SubtitleCue[] = [];
+      const coveredOriginalIds = new Set<number>();
+      for (const utt of utterances) {
+        for (const fc of utt.fallbackCues) {
+          coveredOriginalIds.add(fc.id);
+        }
+        const replaced = alignedByUtteranceId.get(utt.id);
+        if (replaced && replaced.length > 0) {
+          mergedCues.push(...replaced);
+        } else if (utt.fallbackCues.length > 0) {
+          mergedCues.push(...utt.fallbackCues);
+        } else if (utt.slots.length > 0 && utt.text) {
+          const startMs = utt.slots[0]!.startMs;
+          const endMs = Math.max(startMs + 100, utt.slots[utt.slots.length - 1]!.endMs);
+          mergedCues.push({
+            id: mergedCues.length + 1,
+            startTime: msToSrtTimestamp(startMs),
+            endTime: msToSrtTimestamp(endMs),
+            startMs,
+            endMs,
+            zh: utt.text,
+          });
+        }
+      }
+
+      // Defensive invariant: never drop any original cue that fell outside utterance slices
+      for (const origCue of input.cues) {
+        if (!coveredOriginalIds.has(origCue.id)) {
+          const overlapsMerged = mergedCues.some(
+            (mc) => Math.min(mc.endMs, origCue.endMs) - Math.max(mc.startMs, origCue.startMs) >= 150,
+          );
+          if (!overlapsMerged) {
+            mergedCues.push(origCue);
+          }
+        }
+      }
+
+      if (mergedCues.length === 0) {
+        return { cues: input.cues, applied: false };
+      }
+
+      const renumbered = clampOverlappingCues(
+        mergedCues
+          .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+          .map((cue, idx) => ({
+            ...cue,
+            id: idx + 1,
+          })),
+      );
+
+      return {
+        cues: renumbered,
+        applied: true,
+      };
+    };
+
+    // Word-level path (automatic ASR): strictly partition at >= 650ms silence pauses,
+    // leave short isolated utterances on exact Whisper timing, and batch only long
+    // continuous utterances with explicit per-utterance IDs so AI NEVER merges across silence!
+    if (input.words && input.words.length > 0) {
+      const utterances = splitWordTimelineIntoUtterances(
+        input.cues,
+        input.words,
+        isLatin,
+      );
+      return runUtteranceBatches(utterances, 'utterance-safe');
+    }
+
+    const blocks = splitIntoResegmentBlocks(input.cues, undefined, isLatin);
+    if (blocks.length === 0) {
+      return { cues: input.cues, applied: false };
+    }
+
+    // When a long cue-only video has many silence-separated blocks (> 8), pack them into
+    // utterance-id JSON batches (1-3 calls total) so we never trip Gemini Free Tier 15 RPM!
+    if (blocks.length > 8) {
+      const cueUtterances: WordUtterance[] = blocks
+        .map((block, idx) => ({
+          id: idx + 1,
+          slots: block.slots,
+          text: block.slots
+            .map((s) => s.char)
+            .join('')
+            .replace(/\s+/g, ' ')
+            .trim(),
+          fallbackCues: block.fallbackCues,
+          needsAi: true,
+        }))
+        .filter((u) => u.text.length > 0);
+      if (cueUtterances.length > 0) {
+        return runUtteranceBatches(cueUtterances, 'cue-batched');
+      }
+    }
+
+    const systemInstruction = buildResegmentInstruction(input.sourceLanguage);
     const concurrency = Math.min(
       blocks.length,
       Math.max(1, input.concurrency ?? DEFAULT_RESEGMENT_CONCURRENCY),
     );
-    const maxRetries = input.maxRetries ?? 0;
-    const retryBaseDelayMs = input.retryBaseDelayMs ?? 1_000;
 
     const blockResults: SubtitleCue[][] = new Array(blocks.length);
     let nextBlockIdx = 0;

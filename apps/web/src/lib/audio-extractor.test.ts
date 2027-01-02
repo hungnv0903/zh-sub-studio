@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAudioExtractArgs,
-  SPEECH_ENHANCE_FILTER,
   VOCAL_BOOST_FILTER,
 } from './audio-extractor';
 
 describe('buildAudioExtractArgs', () => {
-  it('adds gentle speech enhancement filter for full audio extraction', () => {
+  it('keeps default full-video audio extraction clean (no dynaudnorm) to preserve Whisper silence accuracy', () => {
     const args = buildAudioExtractArgs({
       inputName: 'in.mp4',
       outputName: 'out.mp3',
@@ -20,15 +19,14 @@ describe('buildAudioExtractArgs', () => {
       '1',
       '-ar',
       '16000',
-      '-af',
-      SPEECH_ENHANCE_FILTER,
       '-b:a',
       '32k',
       'out.mp3',
     ]);
+    expect(args).not.toContain('-af');
   });
 
-  it('places -ss before -i with -t and aggressive vocal boost for range rescue clips', () => {
+  it('places -ss before -i with -t and capped-gain vocal boost when vocalBoost is enabled', () => {
     const args = buildAudioExtractArgs({
       inputName: 'in.mp4',
       outputName: 'range.mp3',
@@ -46,12 +44,14 @@ describe('buildAudioExtractArgs', () => {
       '25.000',
     ]);
     expect(args).toContain(VOCAL_BOOST_FILTER);
+    expect(VOCAL_BOOST_FILTER).toContain('m=2.5');
   });
 
-  it('omits -af when useFilter is false for safe stream fallback', () => {
+  it('omits -af when useFilter is false even if vocalBoost is requested', () => {
     const args = buildAudioExtractArgs({
       inputName: 'in.mp4',
       outputName: 'out.mp3',
+      vocalBoost: true,
       useFilter: false,
     });
 

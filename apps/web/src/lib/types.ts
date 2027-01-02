@@ -1,5 +1,24 @@
 export type SourceLanguage = 'zh' | 'vi' | 'en' | 'auto';
 export type TargetLanguage = 'vi' | 'en-US' | 'none';
+export type AsrEngineMode = 'tinyasr' | 'accurate' | 'gemini' | 'fast';
+
+export const ASR_ENGINE_LABELS: Record<AsrEngineMode, string> = {
+  tinyasr: 'Cục bộ / Miễn phí (TinyASR Telegram)',
+  accurate: 'Chính xác cao (Whisper v3 + Bù Gemini)',
+  gemini: 'Xuyên nhạc nền (Gemini Audio)',
+  fast: 'Siêu nhanh (Whisper Turbo)',
+};
+
+export const ASR_ENGINE_HINTS: Record<AsrEngineMode, string> = {
+  tinyasr:
+    'Mặc định: Chạy 100% trên trình duyệt bằng TinyASR WASM — miễn phí không giới hạn, không cần API key Groq/Gemini (tải model ~35 MB 1 lần đầu rồi lưu cache). Nếu gặp phim nhạc nền rất lớn hãy đổi sang Whisper v3 hoặc Gemini Audio.',
+  accurate:
+    'Tách bằng Whisper Large v3 (32 tầng) trên Groq và tự động dùng Gemini Audio quét bù mọi khoảng trống có tiếng nhân vật bị sót.',
+  gemini:
+    'Nghe toàn bộ video bằng Gemini Transcribe 1 (hỗ trợ phân tách giọng nhân vật ≤15 phút) — xuyên nhạc nền/hiệu ứng mạnh tốt nhất (tự dự phòng Whisper v3 nếu chạm hạn mức).',
+  fast:
+    'Ưu tiên tốc độ bằng Whisper Turbo cho video thoại rõ, ít nhạc nền (vẫn tự quét bù các khoảng trống bị sót).',
+};
 
 export const SOURCE_LANGUAGE_LABELS: Record<SourceLanguage, string> = {
   zh: 'Tiếng Trung (ZH)',
