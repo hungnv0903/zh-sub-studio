@@ -505,10 +505,13 @@
 - [x] **Chốt chặn chống trượt ID & Nâng cấp Prompt dịch trọn ý, tự sửa đồng âm ASR (`chunk-planner.ts`, `gemini-translator.service.ts`, `translation.processor.ts`, `subtitle.types.ts`):**
   - Bổ sung `isSuspectedIdShift` phát hiện ngay khi model dự phòng (như `gemini-3.5-flash-lite`) tự gộp dòng làm trượt ID (hụt đuôi liên tiếp ≥ 2 dòng hoặc thiếu ≥ 15% dòng), tự động **từ chối nguyên cụm bị lệch** và chia nhỏ thành các cụm 10/5 dòng để dịch lại khớp 1-đối-1 tuyệt đối kèm quy tắc khóa ID nghiêm ngặt trong prompt cả Tiếng Việt và Tiếng Anh-Mỹ (`en-US`).
   - Bổ sung luật **Bảo toàn 100% ý nghĩa & tên riêng (cấm cắt xén)** kết hợp ngắt 2 dòng `\n` cân đối khi vượt 42 ký tự; truyền kèm **Tiêu đề video (`videoTitle`)** + chỉ dẫn **tự sửa lỗi đồng âm ASR theo ngữ cảnh** và đặt `generation_config: { thinking_level: 'low' }` + timeout `60s` để `gemini-helium` phản hồi nhanh không bị timeout rơi về model Lite.
+- [x] **Sửa triệt để lỗi HTTP 500 (`Internal server error`) khi bấm Lưu trên Production (`project.schema.ts`, `subtitle-linter.ts`, `projects.service.ts`, `subtitle-studio.tsx`):**
+  - Đổi `SubtitleCueDoc.zh` từ `@Prop({ required: true, default: '' })` sang `@Prop({ type: String, default: '' })` để Mongoose không còn từ chối chuỗi rỗng `""` (xảy ra khi người dùng bấm `+ Thêm` phụ đề thủ công rồi bấm Lưu `PUT /projects/:id/cues`).
+  - Bảo vệ `lintSubtitles` (`typeof cue.vi !== 'string'`) tránh `TypeError` khi dữ liệu cũ có `vi: null`, lọc sạch payload `replaceCues` ở Frontend (loại bỏ trường dư như `_id`/`null`), kiểm tra `Types.ObjectId.isValid` và bọc lỗi Mongoose `ValidationError`/`CastError` thành `400 BadRequestException` có log chi tiết.
 - [x] **Lọc giọng đọc AI theo ngôn ngữ dự án & sửa lỗi React 19 `setState-in-render`:**
   - Bổ sung `resolveDubbingLocaleForProject` & `getVoicesForProject` (`subtitle-style.ts` + `subtitle-style.test.ts`, `studio-nle-workspace.tsx`): dự án Tiếng Việt chỉ hiện nhóm giọng `vi-VN`, dự án Tiếng Anh-Mỹ chỉ hiện nhóm giọng `en-US` và tự đồng bộ `voiceId` hợp lệ khi đổi dự án/ngôn ngữ.
   - Sửa triệt để lỗi `Cannot update a component (StudioNleWorkspace) while rendering a different component (SubtitleStudio)` trong `subtitle-studio.tsx` bằng cách tách toàn bộ `recordCuesChange`, `writeCuesDraft` và các lệnh `setState` phụ ra khỏi functional updater thông qua `activeProjectIdRef` và `activeCuesRef`.
 
 #### Kết quả kiểm chứng (`2027-01-02`)
-- `apps/api`: `vitest` (**17/17 files · 110/110 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
+- `apps/api`: `vitest` (**17/17 files · 111/111 tests**), `tsc --noEmit` & `nest build` → **PASS (0 lỗi)**.
 - `apps/web`: `vitest` (**9/9 files · 35/35 tests**), `tsc --noEmit`, kiểm tra khởi tạo thực 17 export WASM (`tinyasr.wasm` + `tinyasr-relaxed.wasm`), `eslint` & `next build` production (Turbopack, `6/6` pages) → **PASS (0 lỗi, 0 cảnh báo)**.

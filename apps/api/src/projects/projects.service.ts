@@ -358,11 +358,27 @@ export class ProjectsService {
   }
 
   async findById(id: string, userId?: string): Promise<ProjectDocument> {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new NotFoundException(`Project "${id}" not found.`);
+    }
     const project = await this.projectModel.findById(id).exec();
     if (!project || (userId && project.userId !== userId)) {
       throw new NotFoundException(`Project "${id}" not found.`);
     }
     return project;
+  }
+
+  private handlePersistenceError(context: string, error: unknown): never {
+    const errName =
+      typeof error === 'object' && error !== null && 'name' in error
+        ? String((error as { name?: unknown }).name)
+        : '';
+    const errMsg = error instanceof Error ? error.message : String(error);
+    this.logger.error(`${context} failed (${errName || 'Error'}): ${errMsg}`);
+    if (errName === 'ValidationError' || errName === 'CastError') {
+      throw new BadRequestException(`Dữ liệu không hợp lệ khi lưu: ${errMsg}`);
+    }
+    throw error;
   }
 
   async updateMeta(
@@ -390,6 +406,9 @@ export class ProjectsService {
       update.youtubeMetadata = dto.youtubeMetadata;
     }
     if (dto.seriesId !== undefined) {
+      if (!Types.ObjectId.isValid(dto.seriesId)) {
+        throw new NotFoundException(`Series "${dto.seriesId}" not found.`);
+      }
       const series = await this.seriesModel.findById(dto.seriesId).exec();
       if (!series || (userId && series.userId !== userId)) {
         throw new NotFoundException(`Series "${dto.seriesId}" not found.`);
@@ -397,9 +416,14 @@ export class ProjectsService {
       update.seriesId = series._id;
     }
 
-    const updated = await this.projectModel
-      .findByIdAndUpdate(id, { $set: update }, { new: true, runValidators: true })
-      .exec();
+    let updated: ProjectDocument | null;
+    try {
+      updated = await this.projectModel
+        .findByIdAndUpdate(id, { $set: update }, { new: true, runValidators: true })
+        .exec();
+    } catch (error: unknown) {
+      this.handlePersistenceError(`updateMeta(${id})`, error);
+    }
 
     if (!updated) {
       throw new NotFoundException(`Project "${id}" not found.`);
@@ -412,6 +436,9 @@ export class ProjectsService {
     dto: UpdateCuesDto,
     userId?: string,
   ): Promise<ProjectDocument> {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new NotFoundException(`Project "${id}" not found.`);
+    }
     const project = await this.projectModel.findById(id).lean().exec();
     if (!project || (userId && project.userId !== userId)) {
       throw new NotFoundException(`Project "${id}" not found.`);
@@ -421,7 +448,16 @@ export class ProjectsService {
     const nextCues = project.cues.map((cue) => {
       const patch = updateMap.get(cue.id);
       if (!patch) {
-        return cue;
+        return {
+          id: cue.id,
+          startTime: cue.startTime,
+          endTime: cue.endTime,
+          startMs: cue.startMs,
+          endMs: cue.endMs,
+          zh: cue.zh ?? '',
+          vi: typeof cue.vi === 'string' ? cue.vi : undefined,
+          disabled: Boolean(cue.disabled),
+        };
       }
       return {
         id: cue.id,
@@ -429,7 +465,7 @@ export class ProjectsService {
         endTime: patch.endTime ?? cue.endTime,
         startMs: patch.startMs ?? cue.startMs,
         endMs: patch.endMs ?? cue.endMs,
-        zh: cue.zh,
+        zh: cue.zh ?? '',
         vi: patch.vi,
         disabled: patch.disabled !== undefined ? patch.disabled : Boolean(cue.disabled),
       };
@@ -438,18 +474,23 @@ export class ProjectsService {
     const lintIssues = lintSubtitles(nextCues, {
       allowHanzi: project.targetLanguage === 'none',
     });
-    const updated = await this.projectModel
-      .findByIdAndUpdate(
-        id,
-        {
-          $set: {
-            cues: nextCues,
-            lintIssues,
+    let updated: ProjectDocument | null;
+    try {
+      updated = await this.projectModel
+        .findByIdAndUpdate(
+          id,
+          {
+            $set: {
+              cues: nextCues,
+              lintIssues,
+            },
           },
-        },
-        { new: true },
-      )
-      .exec();
+          { new: true },
+        )
+        .exec();
+    } catch (error: unknown) {
+      this.handlePersistenceError(`updateCues(${id})`, error);
+    }
 
     if (!updated) {
       throw new NotFoundException(`Project "${id}" not found.`);
@@ -463,22 +504,37 @@ export class ProjectsService {
     userId?: string,
   ): Promise<ProjectDocument> {
     const project = await this.findById(id, userId);
-    const lintIssues = lintSubtitles(dto.cues, {
+    const normalizedCues = dto.cues.map((cue, idx) => ({
+      id: cue.id ?? idx + 1,
+      startTime: cue.startTime,
+      endTime: cue.endTime,
+      startMs: cue.startMs,
+      endMs: cue.endMs,
+      zh: cue.zh ?? '',
+      ...(typeof cue.vi === 'string' ? { vi: cue.vi } : {}),
+      disabled: Boolean(cue.disabled),
+    }));
+    const lintIssues = lintSubtitles(normalizedCues, {
       allowHanzi: project.targetLanguage === 'none',
     });
-    const updated = await this.projectModel
-      .findByIdAndUpdate(
-        id,
-        {
-          $set: {
-            cues: dto.cues,
-            lintIssues,
-            totalChunks: Math.ceil(dto.cues.length / DEFAULT_CHUNK_SIZE),
+    let updated: ProjectDocument | null;
+    try {
+      updated = await this.projectModel
+        .findByIdAndUpdate(
+          id,
+          {
+            $set: {
+              cues: normalizedCues,
+              lintIssues,
+              totalChunks: Math.ceil(normalizedCues.length / DEFAULT_CHUNK_SIZE),
+            },
           },
-        },
-        { new: true, runValidators: true },
-      )
-      .exec();
+          { new: true, runValidators: true },
+        )
+        .exec();
+    } catch (error: unknown) {
+      this.handlePersistenceError(`replaceCues(${id})`, error);
+    }
 
     if (!updated) {
       throw new NotFoundException(`Project "${id}" not found.`);

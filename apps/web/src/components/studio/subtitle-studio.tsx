@@ -1135,11 +1135,21 @@ export function SubtitleStudio() {
 
       if (hasCueChanges) {
         if (fullReplaceDirtyRef.current) {
+          const sanitizedFullCues = activeProject.cues.map((cue) => ({
+            id: cue.id,
+            startTime: cue.startTime,
+            endTime: cue.endTime,
+            startMs: cue.startMs,
+            endMs: cue.endMs,
+            zh: cue.zh ?? '',
+            vi: cue.vi ?? '',
+            disabled: Boolean(cue.disabled),
+          }));
           updated = await apiClient.replaceCues(
             activeProject._id,
-            activeProject.cues,
+            sanitizedFullCues,
           );
-          savedCueCount = activeProject.cues.length;
+          savedCueCount = sanitizedFullCues.length;
         } else {
           const updates = activeProject.cues
             .filter((cue) => dirtyCueIdsRef.current.has(cue.id))

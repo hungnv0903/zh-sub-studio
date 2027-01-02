@@ -31,7 +31,7 @@ export function lintSubtitles(
       });
     }
 
-    if (cue.vi === undefined) {
+    if (typeof cue.vi !== 'string') {
       continue;
     }
 

@@ -152,4 +152,26 @@ describe('subtitle-linter', () => {
     expect(lintSubtitles(cues, { allowHanzi: true })).toEqual([]);
     expect(lintSubtitles(cues, { allowHanzi: false })).toHaveLength(1);
   });
+
+  it('handles legacy cues where vi is null or zh is empty string without throwing', () => {
+    const cues = [
+      makeCue({
+        id: 1,
+        startMs: 1000,
+        endMs: 3000,
+        zh: '',
+        vi: null as unknown as string,
+      }),
+      makeCue({
+        id: 2,
+        startMs: 3000,
+        endMs: 5000,
+        zh: '',
+        vi: 'Dòng thêm thủ công',
+      }),
+    ];
+
+    expect(() => lintSubtitles(cues)).not.toThrow();
+    expect(lintSubtitles(cues)).toEqual([]);
+  });
 });

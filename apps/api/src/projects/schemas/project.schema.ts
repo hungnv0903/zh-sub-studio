@@ -36,7 +36,7 @@ class SubtitleCueDoc implements SubtitleCue {
   @Prop({ required: true })
   endMs!: number;
 
-  @Prop({ required: true, default: '' })
+  @Prop({ type: String, default: '' })
   zh!: string;
 
   @Prop()
